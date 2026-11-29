@@ -3,7 +3,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use tokio::process::Command;
 
 /// Run `binary` with `args` (argv, never a shell string) and return its stdout.
@@ -43,6 +43,27 @@ impl Drop for GroupKill {
 }
 
 async fn run_output(binary: &str, args: &[String], timeout_secs: u64, env: &[(String, String)]) -> Result<(std::process::ExitStatus, String, String)> {
+    run_output_with(binary, args, timeout_secs, env, |_| {}).await
+}
+
+/// Like [`run_capture`], but calls `on_stderr` for every complete stderr line while the tool runs (progress
+/// output such as nuclei's `-stats`). Returns stdout; stderr is kept for the error message.
+pub async fn run_capture_progress(binary: &str, args: &[String], timeout_secs: u64, on_stderr: impl FnMut(&str)) -> Result<String> {
+    let (status, out, err) = run_output_with(binary, args, timeout_secs, &[], on_stderr).await?;
+    if !status.success() {
+        let tail: String = err.trim().chars().rev().take(500).collect::<Vec<_>>().into_iter().rev().collect();
+        bail!("`{binary}` exited with {status}: {tail}");
+    }
+    Ok(out)
+}
+
+async fn run_output_with(
+    binary: &str,
+    args: &[String],
+    timeout_secs: u64,
+    env: &[(String, String)],
+    mut on_stderr: impl FnMut(&str),
+) -> Result<(std::process::ExitStatus, String, String)> {
     let mut child = Command::new(binary)
         .args(args)
         .envs(env.iter().map(|(k, v)| (k, v)))
@@ -61,7 +82,18 @@ async fn run_output(binary: &str, args: &[String], timeout_secs: u64, env: &[(St
     let work = async {
         let mut out = String::new();
         let mut err = String::new();
-        let (r1, r2) = tokio::join!(stdout.read_to_string(&mut out), stderr.read_to_string(&mut err));
+        let read_err = async {
+            let mut lines = tokio::io::BufReader::new(&mut stderr).lines();
+            while let Some(line) = lines.next_line().await? {
+                on_stderr(&line);
+                if err.len() < 64 * 1024 {
+                    err.push_str(&line);
+                    err.push('\n');
+                }
+            }
+            std::io::Result::Ok(())
+        };
+        let (r1, r2) = tokio::join!(stdout.read_to_string(&mut out), read_err);
         r1?;
         r2?;
         let status = child.wait().await?;

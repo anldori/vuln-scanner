@@ -1,7 +1,7 @@
 //! nuclei plugin: runs `nuclei -jsonl` and converts each match into a [`Finding`].
 
 use crate::common::web_sites;
-use crate::exec::run_capture;
+use crate::exec::run_capture_progress;
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
@@ -35,6 +35,8 @@ impl Nuclei {
         .collect();
         a.push("-rl".into());
         a.push(self.rate_limit.to_string());
+        // Progress as JSON lines on stderr (parsed by `stats_line`). Not combined with -silent, which hides it.
+        a.extend(["-stats", "-sj", "-si", "20"].map(String::from));
         a
     }
 
@@ -73,19 +75,44 @@ impl Scanner for Nuclei {
         if !extra.is_empty() {
             opts.log(&format!("nuclei: also probing {} web port(s): {}", extra.len(), extra.join(", ")));
         }
-        let out = run_capture(&self.binary, &self.build_args(target, &extra), opts.timeout_secs).await?;
+        let n_hosts = extra.len() + 1;
+        let out = run_capture_progress(&self.binary, &self.build_args(target, &extra), opts.timeout_secs, |l| {
+            if let Some(m) = stats_line(l, n_hosts) {
+                opts.log(&format!("nuclei: {m}"));
+            }
+        })
+        .await?;
         let mut findings = parse_jsonl(&out);
         // URLs with parameters found by the crawler get a fuzzing pass; a failure here keeps the first pass.
         let dast = pick_dast_urls(&opts.urls());
         if !dast.is_empty() {
             opts.log(&format!("nuclei: fuzzing {} crawled URL(s) with parameters (DAST templates)", dast.len()));
-            match run_capture(&self.binary, &self.build_dast_args(&dast), opts.timeout_secs.min(1200)).await {
+            let n = dast.len();
+            let r = run_capture_progress(&self.binary, &self.build_dast_args(&dast), opts.timeout_secs.min(1200), |l| {
+                if let Some(m) = stats_line(l, n) {
+                    opts.log(&format!("nuclei (DAST): {m}"));
+                }
+            })
+            .await;
+            match r {
                 Ok(o) => findings.extend(parse_jsonl(&o)),
                 Err(e) => opts.log(&format!("nuclei: DAST pass failed, keeping the first pass: {e:#}")),
             }
         }
         Ok(findings)
     }
+}
+
+/// One `-stats -sj` line from nuclei's stderr -> `"45% (9500/21111 requests), 3 matched, 12 errors, 71 rps, 2m5s, 13 targets"`.
+/// Nuclei is template-major (every template runs against all targets), so progress is for the whole run, not per
+/// target. Other stderr lines (banner, info messages) give `None`.
+fn stats_line(line: &str, n_targets: usize) -> Option<String> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    let f = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("?").to_string();
+    Some(format!(
+        "{}% ({}/{} requests), {} matched, {} errors, {} rps, elapsed {}, {} target(s)",
+        f("percent"), f("requests"), f("total"), f("matched"), f("errors"), f("rps"), f("duration"), n_targets
+    ))
 }
 
 /// Max extra endpoints handed to nuclei in one run.
@@ -238,6 +265,16 @@ pub fn parse_jsonl(out: &str) -> Vec<Finding> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stats_line_parses_progress_and_ignores_noise() {
+        let l = r#"{"duration":"0:01:35","errors":"32","hosts":"1","matched":"2","percent":"33","requests":"7026","rps":"73","startedAt":"x","templates":"11330","total":"21111"}"#;
+        let m = stats_line(l, 13).unwrap();
+        assert!(m.starts_with("33% (7026/21111 requests), 2 matched"), "{m}");
+        assert!(m.contains("13 target(s)"));
+        assert!(stats_line("[INF] Templates loaded", 1).is_none());
+        assert!(stats_line("   __     _", 1).is_none());
+    }
+
     use super::*;
 
     const SAMPLE: &str = include_str!("../tests/fixtures/nuclei_sample.jsonl");

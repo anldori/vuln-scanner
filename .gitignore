@@ -5,3 +5,5 @@ target/
 .env
 CLAUDE.md
 PROGRESS.md
+vs-server.log
+vs-server.pid

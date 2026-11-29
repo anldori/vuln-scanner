@@ -63,11 +63,16 @@ Useful installer options:
 | `--no-rust` | Do not install the Rust toolchain |
 | `--check`, `--dry-run` | Show what is installed / what would be done |
 
-Manual run:
+Run again later (no reinstall needed):
 
 ```bash
-cargo run --release -p vs-server
+./run.sh                    # builds only if the sources changed, then starts the portal
+./run.sh --scope any        # allow any target (default: loopback only)
+./run.sh --bg               # background; log in vs-server.log
+./run.sh --stop             # stop the background server
 ```
+
+Or manually: `cargo run --release -p vs-server`.
 
 ## Using the web UI
 
