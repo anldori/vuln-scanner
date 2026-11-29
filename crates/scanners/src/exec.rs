@@ -28,6 +28,20 @@ pub async fn run_capture_any_status(binary: &str, args: &[String], timeout_secs:
     Ok(run_output(binary, args, timeout_secs, &[]).await?.1)
 }
 
+/// Kills a whole process group when dropped (timeout, cancelled scan, server shutdown). `kill_on_drop` alone
+/// only reaches the direct child, so helpers it started (testssl.sh -> openssl, shell scripts -> sleep) would
+/// keep running as orphans.
+struct GroupKill(u32);
+
+impl Drop for GroupKill {
+    fn drop(&mut self) {
+        // SAFETY: plain libc call with a pid we obtained from our own child; ESRCH (group already gone) is fine.
+        unsafe {
+            libc::killpg(self.0 as libc::pid_t, libc::SIGKILL);
+        }
+    }
+}
+
 async fn run_output(binary: &str, args: &[String], timeout_secs: u64, env: &[(String, String)]) -> Result<(std::process::ExitStatus, String, String)> {
     let mut child = Command::new(binary)
         .args(args)
@@ -36,8 +50,10 @@ async fn run_output(binary: &str, args: &[String], timeout_secs: u64, env: &[(St
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
+        .process_group(0) // own group, so the whole tree can be killed and a terminal Ctrl-C does not reach it first
         .spawn()
         .with_context(|| format!("failed to start `{binary}` (is it installed? use the portal's Plugins page)"))?;
+    let _group = child.id().map(GroupKill);
 
     let mut stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     let mut stderr = child.stderr.take().ok_or_else(|| anyhow!("no stderr"))?;
@@ -83,5 +99,65 @@ pub async fn with_ticker<T>(every: Duration, fut: impl std::future::Future<Outpu
             r = &mut fut => return r,
             _ = iv.tick() => on_tick(start.elapsed()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn alive(pid: u32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            // "pid (comm) S ..." - a zombie is as good as dead.
+            Ok(s) => s.rsplit(')').next().and_then(|r| r.trim().chars().next()).is_some_and(|st| st != 'Z'),
+            Err(_) => false,
+        }
+    }
+
+    async fn dead_soon(pid: u32) -> bool {
+        for _ in 0..30 {
+            if !alive(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    }
+
+    fn script(pidfile: &std::path::Path) -> Vec<String> {
+        vec!["-c".into(), format!("sleep 120 & echo $! > {}; wait", pidfile.display())]
+    }
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("vs-exec-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)))
+    }
+
+    #[tokio::test]
+    async fn timeout_kills_helpers_the_tool_started() {
+        let pidfile = tmp("timeout");
+        let r = run_capture("sh", &script(&pidfile), 1).await;
+        assert!(r.unwrap_err().to_string().contains("timed out"));
+        let pid: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        assert!(dead_soon(pid).await, "the grandchild `sleep` survived the timeout");
+        let _ = std::fs::remove_file(pidfile);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_future_kills_the_whole_tree() {
+        // This is what happens to a running scan when the server shuts down (the worker task is aborted).
+        let pidfile = tmp("drop");
+        let args = script(&pidfile);
+        let fut = run_capture("sh", &args, 120);
+        assert!(tokio::time::timeout(Duration::from_millis(600), fut).await.is_err()); // dropped here
+        let pid: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        assert!(dead_soon(pid).await, "the grandchild `sleep` survived the cancellation");
+        let _ = std::fs::remove_file(pidfile);
+    }
+
+    #[tokio::test]
+    async fn non_zero_status_is_an_error_unless_asked_otherwise() {
+        let a: Vec<String> = vec!["-c".into(), "echo out; exit 3".into()];
+        assert!(run_capture("sh", &a, 5).await.unwrap_err().to_string().contains("exited with"));
+        assert_eq!(run_capture_any_status("sh", &a, 5).await.unwrap().trim(), "out");
     }
 }

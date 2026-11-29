@@ -58,11 +58,62 @@ async fn main() -> Result<()> {
 
     let creds = CredStore::default();
     let worker = Worker { pool: pool.clone(), scope: scope.clone(), registry: registry.clone(), enricher, creds: creds.clone() };
-    tokio::spawn(worker.run_loop());
+    let worker_task = tokio::spawn(worker.run_loop());
+    let installer = Arc::new(installer::Installer::new(registry.clone(), pool.clone())?);
 
-    let app = web::router(web::AppState { pool: pool.clone(), scope, creds, registry: registry.clone(), installer: Arc::new(installer::Installer::new(registry, pool)?) });
+    let app = web::router(web::AppState { pool: pool.clone(), scope, creds, registry, installer: installer.clone() });
     let listener = tokio::net::TcpListener::bind(&bind).await.with_context(|| format!("bind {bind}"))?;
     tracing::info!("listening on http://{bind} (scope: {scope_str}, scanners: {})", names.join(","));
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            wait_for_signal().await;
+            tracing::info!("shutdown requested: stopping scans and installs (press Ctrl+C again to force)");
+            // A second signal, or a hang, must never keep the process alive.
+            tokio::spawn(async {
+                tokio::select! {
+                    _ = wait_for_signal() => tracing::warn!("second signal: exiting now"),
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => tracing::warn!("shutdown took too long: exiting now"),
+                }
+                std::process::exit(1);
+            });
+            stop_background(worker_task, &installer, &pool).await;
+        })
+        .await?;
+    tracing::info!("bye");
     Ok(())
+}
+
+/// Resolves on SIGINT (Ctrl+C) or SIGTERM (systemd, `kill`, docker stop).
+async fn wait_for_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = term => {}
+    }
+}
+
+/// Stop the scan worker (dropping its future kills the tools it started, and removes temp files and credentials),
+/// stop a running plugin install, then record what was interrupted.
+async fn stop_background(worker: tokio::task::JoinHandle<()>, installer: &installer::Installer, pool: &sqlx::SqlitePool) {
+    worker.abort();
+    let _ = worker.await;
+    installer.shutdown().await;
+    match db::fail_for_shutdown(pool).await {
+        Ok(ids) if !ids.is_empty() => {
+            tracing::warn!("{} scan(s) interrupted by shutdown: {}", ids.len(), ids.join(", "));
+            db::audit(pool, "shutdown", &format!("interrupted scans: {}", ids.join(","))).await;
+        }
+        Ok(_) => db::audit(pool, "shutdown", "clean").await,
+        Err(e) => tracing::error!("could not record interrupted scans: {e:#}"),
+    }
 }

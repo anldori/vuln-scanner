@@ -207,6 +207,28 @@ pub async fn fail_interrupted(pool: &SqlitePool) -> Result<u64> {
     Ok(r.rows_affected())
 }
 
+/// Called while the server shuts down: scans that were running are over (their tools were killed), and queued deep
+/// scans cannot start later because their SSH credentials were in memory only. Returns the ids affected; each gets
+/// an error line in its progress log. Queued normal scans stay queued and run after the restart.
+pub async fn fail_for_shutdown(pool: &SqlitePool) -> Result<Vec<String>> {
+    let rows = sqlx::query(
+        "UPDATE scans SET status = 'failed', finished_at = ?, \
+         error = CASE status WHEN 'running' THEN 'interrupted: the server shut down while this scan was running' \
+                 ELSE 'the server shut down before this deep scan started; SSH credentials are kept in memory only, submit it again' END \
+         WHERE status = 'running' OR (status = 'queued' AND deep = 1) RETURNING id, error",
+    )
+    .bind(Utc::now().to_rfc3339())
+    .fetch_all(pool)
+    .await?;
+    let mut ids = Vec::new();
+    for r in rows {
+        let (id, err): (String, String) = (r.try_get("id")?, r.try_get("error")?);
+        add_event(pool, &id, "error", None, &err).await;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
 /// Cached CVE info younger than `max_age_hours`.
 pub async fn cache_get(pool: &SqlitePool, cves: &[String], max_age_hours: i64) -> Result<HashMap<String, CveInfo>> {
     let cutoff = (Utc::now() - chrono::Duration::hours(max_age_hours)).to_rfc3339();
@@ -299,4 +321,33 @@ pub async fn get_events(pool: &SqlitePool, scan_id: &str, after: i64) -> Result<
         .iter()
         .map(|r| Event { id: r.get("id"), ts: r.get("ts"), level: r.get("level"), phase: r.get("phase"), message: r.get("message") })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_fails_running_and_queued_deep_scans_only() {
+        let path = std::env::temp_dir().join(format!("vs-db-{}.db", uuid::Uuid::new_v4().simple()));
+        let pool = connect(&format!("sqlite://{}?mode=rwc", path.display())).await.unwrap();
+        create_scan(&pool, "a-running", "10.0.0.1", None).await.unwrap();
+        create_scan(&pool, "b-queued", "10.0.0.2", None).await.unwrap();
+        create_scan(&pool, "c-deep", "10.0.0.3", Some(DeepInfo { user: "u", port: 22, auth: "key" })).await.unwrap();
+        sqlx::query("UPDATE scans SET status = 'running' WHERE id = 'a-running'").execute(&pool).await.unwrap();
+
+        let mut ids = fail_for_shutdown(&pool).await.unwrap();
+        ids.sort();
+        assert_eq!(ids, ["a-running", "c-deep"]);
+        for (id, status) in [("a-running", ScanStatus::Failed), ("b-queued", ScanStatus::Queued), ("c-deep", ScanStatus::Failed)] {
+            let s = get_scan(&pool, id).await.unwrap().unwrap();
+            assert_eq!(s.status, status, "{id}");
+        }
+        let a = get_scan(&pool, "a-running").await.unwrap().unwrap();
+        assert!(a.error.unwrap_or_default().contains("shut down"));
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM scan_events WHERE scan_id = 'a-running' AND level = 'error'").fetch_one(&pool).await.unwrap();
+        assert_eq!(n, 1);
+        assert!(fail_for_shutdown(&pool).await.unwrap().is_empty()); // idempotent
+        let _ = std::fs::remove_file(path);
+    }
 }

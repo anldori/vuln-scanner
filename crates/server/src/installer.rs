@@ -89,6 +89,8 @@ pub struct Installer {
     sudo_bin: String,
     is_root: bool,
     st: Arc<Mutex<State>>,
+    /// The running install job, so a shutdown can stop it.
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 fn host_allowed(url: &reqwest::Url, extra: &[String], https_only: bool) -> bool {
@@ -145,6 +147,7 @@ impl Installer {
             sudo_bin: std::env::var("SUDO_BIN").unwrap_or_else(|_| "sudo".into()),
             is_root,
             st: Arc::new(Mutex::new(State::default())),
+            task: Mutex::new(None),
         })
     }
 
@@ -179,7 +182,7 @@ impl Installer {
         let secrets: Vec<Zeroizing<String>> = sudo_password.iter().cloned().collect();
         let log = Log { st: self.st.clone(), id: id.clone(), secrets: Arc::new(secrets) };
         let me = self.clone();
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let mut all_ok = true;
             for d in defs {
                 log.line(format!("=== {} ===", d.name));
@@ -203,7 +206,31 @@ impl Installer {
                 }
             }
         });
+        if let Ok(mut t) = self.task.lock() {
+            *t = Some(handle);
+        }
         Ok(id)
+    }
+
+    /// Stop a running install because the server is shutting down. Downloads and `cargo install` stop at once and
+    /// their temp directories are removed; an `apt-get` already started by sudo is owned by root and finishes on
+    /// its own (killing a package manager half-way would be worse than letting it complete).
+    pub async fn shutdown(&self) {
+        let handle = self.task.lock().ok().and_then(|mut t| t.take());
+        let Some(h) = handle else { return };
+        if h.is_finished() {
+            return;
+        }
+        h.abort();
+        let _ = h.await;
+        if let Ok(mut g) = self.st.lock() {
+            g.running = false;
+            for j in g.jobs.iter_mut().filter(|j| j.status == "running") {
+                j.status = "failed";
+                j.lines.push("FAILED: interrupted because the server shut down".to_string());
+            }
+        }
+        self.audit("plugin_install", "interrupted by shutdown").await;
     }
 
     /// Delete a tool this manager installed (`<plugin dir>/<id>`). Tools found on PATH are never touched.
@@ -788,6 +815,30 @@ mod tests {
         assert!(j.lines.iter().any(|l| l.contains("checksum mismatch")), "{:#?}", j.lines);
         assert!(!dir.join("faketool/faketool").exists());
         assert!(!std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".tmp-")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_a_running_job_and_cleans_up() {
+        // A server that accepts the connection and never answers keeps the job busy.
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((s, _)) = l.accept().await {
+                held.push(s);
+            }
+        });
+        let dir = unique("shutdown");
+        let inst = Arc::new(Installer::build(registry(dir.clone()), None, base.clone(), base, vec!["127.0.0.1".into()], false).unwrap());
+        let id = inst.start(vec![&FAKE], None).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(inst.job(&id, 0).unwrap().status, "running");
+        tokio::time::timeout(Duration::from_secs(5), inst.shutdown()).await.expect("shutdown must not hang");
+        let j = inst.job(&id, 0).unwrap();
+        assert_eq!(j.status, "failed");
+        assert!(j.lines.last().unwrap().contains("shut down"), "{:?}", j.lines);
+        assert_eq!(inst.running_job(), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
