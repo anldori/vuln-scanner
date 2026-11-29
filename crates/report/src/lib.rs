@@ -3,6 +3,15 @@
 use vs_core::{Finding, Scan, Severity};
 
 /// Escape text for safe inclusion in HTML (findings contain remote-controlled banners!).
+/// Evidence as HTML: escaped, and every line that starts with `Recommendation` (what to do about it) in bold.
+/// Newlines are kept by the `.ev` CSS rule.
+pub fn evidence_html(ev: &str) -> String {
+    ev.lines()
+        .map(|l| if l.starts_with("Recommendation") { format!("<b>{}</b>", esc(l)) } else { esc(l) })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -192,7 +201,7 @@ pub fn finding_rows(findings: &[Finding]) -> String {
             (None, Some(s)) => esc(s),
             _ => String::new(),
         };
-        let ev = if f.evidence.is_empty() { String::new() } else { format!("<div class=\"ev\">{}</div>", esc(&f.evidence)) };
+        let ev = if f.evidence.is_empty() { String::new() } else { format!("<div class=\"ev\">{}</div>", evidence_html(&f.evidence)) };
         let scores = {
             let mut v = Vec::new();
             if let Some(c) = f.cvss {
@@ -274,6 +283,13 @@ pub fn to_html(scan: &Scan, findings: &[Finding]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recommendation_lines_are_bold_and_everything_is_escaped() {
+        let h = evidence_html("- kex <a>\nRecommendation: edit it\nKexAlgorithms -x");
+        assert_eq!(h, "- kex &lt;a&gt;\n<b>Recommendation: edit it</b>\nKexAlgorithms -x");
+        assert_eq!(evidence_html("Recommendation <script>"), "<b>Recommendation &lt;script&gt;</b>");
+    }
+
     use super::*;
     use chrono::Utc;
     use vs_core::ScanStatus;

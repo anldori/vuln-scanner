@@ -219,7 +219,7 @@ pub fn findings_for(host: &str, port: u16, r: &Report) -> Vec<Finding> {
         // ssh-audit's `critical/del` list is the exact removal advice; fall back to the algorithms seen.
         let dels: Vec<(&str, &str)> = r.fixes.iter().filter(|f| f.level == Level::Fail && f.action == "del").map(|f| (f.cat.as_str(), f.name.as_str())).collect();
         let dels = if dels.is_empty() { fails.iter().map(|w| (w.cat.as_str(), w.name.as_str())).collect() } else { dels };
-        ev.push_str("\nFix: add to /etc/ssh/sshd_config, then reload sshd (HostKey files of a removed key type can be deleted too):");
+        ev.push_str("\nRecommendation: add these lines to /etc/ssh/sshd_config, then reload sshd (HostKey files of a removed key type can be deleted too):");
         for l in config_lines(&dels) {
             ev.push_str(&format!("\n{l}"));
         }
@@ -228,22 +228,36 @@ pub fn findings_for(host: &str, port: u16, r: &Report) -> Vec<Finding> {
     }
 
     // Warn-rated algorithms and ssh-audit's "change" advice: lower priority. The post-quantum remark is left out,
-    // it applies to nearly every key exchange and would drown the rest.
+    // it applies to nearly every key exchange and would drown the rest; algorithms already listed as failing
+    // above are not repeated.
     let warns: Vec<(&Weak, Vec<&String>)> = r
         .weak
         .iter()
-        .filter(|w| w.level == Level::Warn)
+        .filter(|w| w.level == Level::Warn && !fails.iter().any(|f| f.cat == w.cat && f.name == w.name))
         .map(|w| (w, w.reasons.iter().filter(|x| !x.contains("post-quantum")).collect::<Vec<_>>()))
         .filter(|(_, rs)| !rs.is_empty())
         .collect();
     let chgs: Vec<&Fix> = r.fixes.iter().filter(|f| f.action == "chg").collect();
     if !warns.is_empty() || !chgs.is_empty() {
-        let mut ev = String::from("Algorithms offered that ssh-audit warns about:");
-        for (w, rs) in &warns {
-            ev.push_str(&format!("\n- {} {}: {}", w.cat, w.name, rs.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("; ")));
+        let mut ev = String::new();
+        if !warns.is_empty() {
+            ev.push_str("Algorithms offered that ssh-audit warns about:");
+            for (w, rs) in &warns {
+                ev.push_str(&format!("\n- {} {}: {}", w.cat, w.name, rs.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("; ")));
+            }
         }
-        for c in &chgs {
-            ev.push_str(&format!("\nChange {} {}: {}", c.cat, c.name, if c.note.is_empty() { "see ssh-audit" } else { &c.note }));
+        if !chgs.is_empty() {
+            if !ev.is_empty() {
+                ev.push('\n');
+            }
+            ev.push_str("Recommendation:");
+            for c in &chgs {
+                ev.push_str(&format!("\n- {} {}: {}", c.cat, c.name, if c.note.is_empty() { "see ssh-audit" } else { &c.note }));
+                if c.note.contains("modulus") {
+                    // The Diffie-Hellman group sizes live in /etc/ssh/moduli, not in sshd_config.
+                    ev.push_str("\n  Keep only moduli of 3072 bits or more in /etc/ssh/moduli (back it up first): cp /etc/ssh/moduli /etc/ssh/moduli.bak && awk '$5 >= 3071' /etc/ssh/moduli.bak > /etc/ssh/moduli");
+                }
+            }
         }
         add("weak-algorithms-warn".into(), "SSH algorithms with weaknesses (warnings)".into(), Severity::Low, vec![], None, ev);
     }
@@ -269,13 +283,16 @@ mod tests {
         let w = &f[0];
         assert_eq!((w.title.as_str(), w.severity, w.port), ("Weak SSH algorithms offered", Severity::Medium, Some(22)));
         assert!(w.evidence.contains("\n- mac hmac-sha1: using broken SHA-1 hash algorithm"), "{}", w.evidence);
-        assert!(w.evidence.contains("\nKexAlgorithms -ecdh-sha2-nistp256,-ecdh-sha2-nistp384,-ecdh-sha2-nistp521"), "{}", w.evidence);
+        assert!(w.evidence.contains("\nRecommendation: add these lines") && w.evidence.contains("\nKexAlgorithms -ecdh-sha2-nistp256,-ecdh-sha2-nistp384,-ecdh-sha2-nistp521"), "{}", w.evidence);
         assert!(w.evidence.contains("\nMACs -hmac-sha1,-hmac-sha1-etm@openssh.com"), "{}", w.evidence);
         assert!(w.evidence.contains("\nHostKeyAlgorithms -ecdsa-sha2-nistp256"), "{}", w.evidence);
         // Warnings: separate Low finding, ssh-audit's "change" advice included, the post-quantum remark is not.
         let n = &f[1];
         assert_eq!((n.title.as_str(), n.severity), ("SSH algorithms with weaknesses (warnings)", Severity::Low));
-        assert!(n.evidence.contains("Change kex diffie-hellman-group-exchange-sha256: increase modulus size to 3072 bits or larger"), "{}", n.evidence);
+        assert!(n.evidence.contains("\nRecommendation:\n- kex diffie-hellman-group-exchange-sha256: increase modulus size to 3072 bits or larger"), "{}", n.evidence);
+        assert!(n.evidence.contains("awk '$5 >= 3071' /etc/ssh/moduli.bak"), "{}", n.evidence);
+        // hmac-sha1 / the ecdsa key already fail above, so the warnings do not repeat them.
+        assert!(!n.evidence.contains("hmac-sha1") && !n.evidence.contains("ecdsa"), "{}", n.evidence);
         assert!(n.evidence.contains("mac umac-64-etm@openssh.com: using small 64-bit tag size"), "{}", n.evidence);
         assert!(!n.evidence.contains("post-quantum") && !n.evidence.contains("curve25519-sha256"), "{}", n.evidence);
         assert_ne!(w.fingerprint, n.fingerprint);

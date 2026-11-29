@@ -117,9 +117,10 @@ Scanner notes:
   Note: many distros ship an unrelated Python `httpx`; the portal detects and ignores it.
 - `testssl` (testssl.sh) audits TLS in depth; `sslscan` is a quicker optional alternative.
 - `ssh-audit` audits every SSH port found: known CVEs of the server software and weak algorithms. Algorithms rated
-  `fail` become one finding (Medium, or Low when they are only "suspected" curves) with ready-to-paste `sshd_config`
-  lines that remove them (`KexAlgorithms -...`, `MACs -...`; OpenSSH 7.5+); `warn`-rated ones and ssh-audit's
-  "change" advice become a separate Low finding. Needs Python 3.
+  `fail` become one finding (Medium, or Low when they are only "suspected" curves) with a bold **Recommendation**
+  and ready-to-paste `sshd_config` lines that remove them (`KexAlgorithms -...`, `MACs -...`; OpenSSH 7.5+);
+  `warn`-rated ones (not repeated from the first finding) and ssh-audit's "change" advice, such as small
+  Diffie-Hellman moduli in `/etc/ssh/moduli`, become a separate Low finding. Needs Python 3.
 - `katana` crawls each web service found (GET only, same host only, depth 2, 60 s per site, static files skipped).
   It reports one Info finding per site and hands the URLs that have query parameters to nuclei, which fuzzes
   them with its DAST templates (at most 40 URLs). To turn it off, drop it from `SCANNERS`.
