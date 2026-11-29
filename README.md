@@ -116,10 +116,17 @@ Scanner notes:
 - `httpx` (ProjectDiscovery) finds web services on any port; its results are what nuclei and the TLS audits aim at.
   Note: many distros ship an unrelated Python `httpx`; the portal detects and ignores it.
 - `testssl` (testssl.sh) audits TLS in depth; `sslscan` is a quicker optional alternative.
-- `ssh-audit` audits every SSH port found: weak algorithms and known CVEs of the server software. Needs Python 3.
+- `ssh-audit` audits every SSH port found: known CVEs of the server software and weak algorithms. Algorithms rated
+  `fail` become one finding (Medium, or Low when they are only "suspected" curves) with ready-to-paste `sshd_config`
+  lines that remove them (`KexAlgorithms -...`, `MACs -...`; OpenSSH 7.5+); `warn`-rated ones and ssh-audit's
+  "change" advice become a separate Low finding. Needs Python 3.
 - `katana` crawls each web service found (GET only, same host only, depth 2, 60 s per site, static files skipped).
   It reports one Info finding per site and hands the URLs that have query parameters to nuclei, which fuzzes
   them with its DAST templates (at most 40 URLs). To turn it off, drop it from `SCANNERS`.
+- `nuclei` runs about 21k requests per web target, so many ports take a long time. The scan log prints progress
+  every 20 s (`nuclei: 33% (7026/21111 requests), ...`; nuclei works template by template, so there is no per-URL
+  status). It sends 150 req/s to loopback targets and 50 req/s to everything else. When `NUCLEI_TIMEOUT_SECS`
+  is reached the run is stopped and the findings found so far are kept. To scan faster, narrow `PORTS`.
 
 ### Plugins page
 

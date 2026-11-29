@@ -71,13 +71,48 @@ pub struct Report {
     pub software: String,
     /// `(CVE id, CVSS, description)`.
     pub cves: Vec<(String, Option<f32>, String)>,
-    /// `(category, algorithm, first reason)` for every algorithm ssh-audit rates `fail`.
-    pub weak: Vec<(String, String, String)>,
+    /// Algorithms ssh-audit rates `fail` (broken / suspect) or `warn` (weak, not ideal).
+    pub weak: Vec<Weak>,
+    /// ssh-audit's own hardening advice (`recommendations`).
+    pub fixes: Vec<Fix>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Fail,
+    Warn,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Weak {
+    /// `kex`, `enc`, `mac` or `key`.
+    pub cat: String,
+    pub name: String,
+    pub level: Level,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Fix {
+    /// `critical` (fail-rated algorithms) or `warning`.
+    pub level: Level,
+    /// `del`, `add` or `chg`.
+    pub action: String,
+    pub cat: String,
+    pub name: String,
+    pub note: String,
 }
 
 fn num(v: &Value) -> Option<f32> {
     v.as_f64().map(|f| f as f32).or_else(|| v.as_str().and_then(|s| s.parse().ok()))
 }
+
+/// Text from a report, without control characters and capped at `max` chars.
+fn clean(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+const CATS: [&str; 4] = ["kex", "enc", "mac", "key"];
 
 /// `None` unless `text` holds a JSON object that looks like an ssh-audit report.
 pub fn parse_json(text: &str) -> Option<Report> {
@@ -89,17 +124,62 @@ pub fn parse_json(text: &str) -> Option<Report> {
     for c in v["cves"].as_array().into_iter().flatten() {
         let Some(id) = c["name"].as_str().filter(|n| n.len() > 4 && n[..4].eq_ignore_ascii_case("CVE-")) else { continue };
         let cvss = ["cvssv3", "cvssv2", "cvss"].iter().find_map(|k| num(&c[*k])).filter(|f| *f > 0.0);
-        r.cves.push((id.to_ascii_uppercase(), cvss, c["description"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(160).collect()));
+        r.cves.push((id.to_ascii_uppercase(), cvss, clean(c["description"].as_str().unwrap_or(""), 160)));
     }
-    for cat in ["kex", "enc", "mac", "key"] {
+    for cat in CATS {
         for a in v[cat].as_array().into_iter().flatten() {
             let Some(name) = a["algorithm"].as_str() else { continue };
-            if let Some(reason) = a["notes"]["fail"].as_array().and_then(|f| f.first()).and_then(Value::as_str) {
-                r.weak.push((cat.to_string(), name.to_string(), reason.chars().filter(|c| !c.is_control()).take(100).collect()));
+            for (key, level) in [("fail", Level::Fail), ("warn", Level::Warn)] {
+                let reasons: Vec<String> = a["notes"][key].as_array().into_iter().flatten().filter_map(Value::as_str).map(|s| clean(s, 120)).collect();
+                if !reasons.is_empty() {
+                    r.weak.push(Weak { cat: cat.into(), name: clean(name, 80), level, reasons });
+                }
+            }
+        }
+    }
+    for (key, level) in [("critical", Level::Fail), ("warning", Level::Warn)] {
+        for action in ["del", "add", "chg"] {
+            for cat in CATS {
+                for item in v["recommendations"][key][action][cat].as_array().into_iter().flatten() {
+                    let Some(name) = item["name"].as_str() else { continue };
+                    r.fixes.push(Fix {
+                        level,
+                        action: action.into(),
+                        cat: cat.into(),
+                        name: clean(name, 80),
+                        note: clean(item["notes"].as_str().unwrap_or(""), 120),
+                    });
+                }
             }
         }
     }
     Some(r)
+}
+
+/// The `sshd_config` keyword that holds algorithms of `cat`.
+fn directive(cat: &str) -> &'static str {
+    match cat {
+        "kex" => "KexAlgorithms",
+        "enc" => "Ciphers",
+        "mac" => "MACs",
+        _ => "HostKeyAlgorithms",
+    }
+}
+
+/// `sshd_config` lines that drop `names` (`-name` removes an algorithm from the default list, OpenSSH 7.5+).
+fn config_lines(items: &[(&str, &str)]) -> Vec<String> {
+    CATS.iter()
+        .filter_map(|cat| {
+            let names: Vec<String> = items.iter().filter(|(c, _)| c == cat).map(|(_, n)| format!("-{n}")).collect();
+            (!names.is_empty()).then(|| format!("{} {}", directive(cat), names.join(",")))
+        })
+        .collect()
+}
+
+/// ssh-audit's `fail` list is mostly "suspected" curves (a doubt, not a proven weakness) and broken primitives
+/// such as SHA-1; a finding made only of the former is not worth Medium.
+fn is_suspicion(reasons: &[String]) -> bool {
+    reasons.iter().all(|r| r.contains("suspected"))
 }
 
 pub fn findings_for(host: &str, port: u16, r: &Report) -> Vec<Finding> {
@@ -118,7 +198,7 @@ pub fn findings_for(host: &str, port: u16, r: &Report) -> Vec<Finding> {
             epss: None,
             kev: false,
             priority: 0.0,
-            evidence: ev,
+            evidence: ev.chars().take(2000).collect(),
             tool: "ssh-audit".into(),
             fix_available: None,
             vendor_priority: None,
@@ -128,24 +208,44 @@ pub fn findings_for(host: &str, port: u16, r: &Report) -> Vec<Finding> {
         let sev = cvss.map(Severity::from_cvss).unwrap_or(Severity::Medium);
         add(id.clone(), format!("{} is affected by {id}", if r.software.is_empty() { "SSH server" } else { &r.software }), sev, vec![id.clone()], *cvss, desc.clone());
     }
-    if !r.weak.is_empty() {
-        let mut by_cat: Vec<(String, Vec<&str>)> = Vec::new();
-        for (cat, name, _) in &r.weak {
-            match by_cat.iter_mut().find(|(c, _)| c == cat) {
-                Some((_, v)) => v.push(name),
-                None => by_cat.push((cat.clone(), vec![name])),
-            }
+
+    // Fail-rated algorithms: one finding, with the exact fix.
+    let fails: Vec<&Weak> = r.weak.iter().filter(|w| w.level == Level::Fail).collect();
+    if !fails.is_empty() {
+        let mut ev = String::from("Algorithms offered that ssh-audit rates as failing:");
+        for w in &fails {
+            ev.push_str(&format!("\n- {} {}: {}", w.cat, w.name, w.reasons.join("; ")));
         }
-        let mut ev = by_cat.iter().map(|(c, v)| format!("{c}: {}", v.join(", "))).collect::<Vec<_>>().join("; ");
-        let mut reasons: Vec<&str> = Vec::new();
-        for (_, _, why) in &r.weak {
-            if !reasons.contains(&why.as_str()) && reasons.len() < 3 {
-                reasons.push(why);
-            }
+        // ssh-audit's `critical/del` list is the exact removal advice; fall back to the algorithms seen.
+        let dels: Vec<(&str, &str)> = r.fixes.iter().filter(|f| f.level == Level::Fail && f.action == "del").map(|f| (f.cat.as_str(), f.name.as_str())).collect();
+        let dels = if dels.is_empty() { fails.iter().map(|w| (w.cat.as_str(), w.name.as_str())).collect() } else { dels };
+        ev.push_str("\nFix: add to /etc/ssh/sshd_config, then reload sshd (HostKey files of a removed key type can be deleted too):");
+        for l in config_lines(&dels) {
+            ev.push_str(&format!("\n{l}"));
         }
-        ev.push_str(&format!(" | why: {}", reasons.join("; ")));
-        let ev: String = ev.chars().take(500).collect();
-        add("weak-algorithms".into(), "Weak SSH algorithms offered".into(), Severity::Medium, vec![], None, ev);
+        let sev = if fails.iter().all(|w| is_suspicion(&w.reasons)) { Severity::Low } else { Severity::Medium };
+        add("weak-algorithms".into(), "Weak SSH algorithms offered".into(), sev, vec![], None, ev);
+    }
+
+    // Warn-rated algorithms and ssh-audit's "change" advice: lower priority. The post-quantum remark is left out,
+    // it applies to nearly every key exchange and would drown the rest.
+    let warns: Vec<(&Weak, Vec<&String>)> = r
+        .weak
+        .iter()
+        .filter(|w| w.level == Level::Warn)
+        .map(|w| (w, w.reasons.iter().filter(|x| !x.contains("post-quantum")).collect::<Vec<_>>()))
+        .filter(|(_, rs)| !rs.is_empty())
+        .collect();
+    let chgs: Vec<&Fix> = r.fixes.iter().filter(|f| f.action == "chg").collect();
+    if !warns.is_empty() || !chgs.is_empty() {
+        let mut ev = String::from("Algorithms offered that ssh-audit warns about:");
+        for (w, rs) in &warns {
+            ev.push_str(&format!("\n- {} {}: {}", w.cat, w.name, rs.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("; ")));
+        }
+        for c in &chgs {
+            ev.push_str(&format!("\nChange {} {}: {}", c.cat, c.name, if c.note.is_empty() { "see ssh-audit" } else { &c.note }));
+        }
+        add("weak-algorithms-warn".into(), "SSH algorithms with weaknesses (warnings)".into(), Severity::Low, vec![], None, ev);
     }
     out
 }
@@ -162,13 +262,33 @@ mod tests {
         let r = parse_json(SAMPLE).unwrap();
         assert_eq!(r.software, "OpenSSH_9.6p1");
         assert!(r.cves.is_empty());
-        assert!(r.weak.iter().any(|(c, a, _)| c == "mac" && a == "hmac-sha1-etm@openssh.com"), "{:?}", r.weak);
+        assert!(r.weak.iter().any(|w| w.cat == "mac" && w.name == "hmac-sha1-etm@openssh.com" && w.level == Level::Fail), "{:?}", r.weak);
         let f = findings_for("10.0.0.5", 22, &r);
+        assert_eq!(f.len(), 2, "{f:#?}");
+        // Fail-rated algorithms: SHA-1 is a real weakness, so Medium; the exact fix comes from ssh-audit.
+        let w = &f[0];
+        assert_eq!((w.title.as_str(), w.severity, w.port), ("Weak SSH algorithms offered", Severity::Medium, Some(22)));
+        assert!(w.evidence.contains("\n- mac hmac-sha1: using broken SHA-1 hash algorithm"), "{}", w.evidence);
+        assert!(w.evidence.contains("\nKexAlgorithms -ecdh-sha2-nistp256,-ecdh-sha2-nistp384,-ecdh-sha2-nistp521"), "{}", w.evidence);
+        assert!(w.evidence.contains("\nMACs -hmac-sha1,-hmac-sha1-etm@openssh.com"), "{}", w.evidence);
+        assert!(w.evidence.contains("\nHostKeyAlgorithms -ecdsa-sha2-nistp256"), "{}", w.evidence);
+        // Warnings: separate Low finding, ssh-audit's "change" advice included, the post-quantum remark is not.
+        let n = &f[1];
+        assert_eq!((n.title.as_str(), n.severity), ("SSH algorithms with weaknesses (warnings)", Severity::Low));
+        assert!(n.evidence.contains("Change kex diffie-hellman-group-exchange-sha256: increase modulus size to 3072 bits or larger"), "{}", n.evidence);
+        assert!(n.evidence.contains("mac umac-64-etm@openssh.com: using small 64-bit tag size"), "{}", n.evidence);
+        assert!(!n.evidence.contains("post-quantum") && !n.evidence.contains("curve25519-sha256"), "{}", n.evidence);
+        assert_ne!(w.fingerprint, n.fingerprint);
+    }
+
+    #[test]
+    fn only_suspected_curves_is_low_and_no_warn_finding_without_warnings() {
+        let j = r#"{"banner":{"software":"OpenSSH_9.6p1"},"cves":[],"kex":[{"algorithm":"ecdh-sha2-nistp256","notes":{"fail":["using elliptic curves that are suspected as being backdoored"]}}],"enc":[],"mac":[],"key":[]}"#;
+        let f = findings_for("h", 22, &parse_json(j).unwrap());
         assert_eq!(f.len(), 1);
-        assert_eq!((f[0].title.as_str(), f[0].severity, f[0].port), ("Weak SSH algorithms offered", Severity::Medium, Some(22)));
-        assert!(f[0].evidence.contains("mac:") && f[0].evidence.contains("why:"), "{}", f[0].evidence);
-        // `warn`-only algorithms (e.g. no post-quantum protection) are not reported.
-        assert!(!f[0].evidence.contains("curve25519-sha256 "), "{}", f[0].evidence);
+        assert_eq!(f[0].severity, Severity::Low);
+        // No `recommendations` in the report: the fix falls back to the algorithms that failed.
+        assert!(f[0].evidence.ends_with("KexAlgorithms -ecdh-sha2-nistp256"), "{}", f[0].evidence);
     }
 
     #[test]

@@ -126,7 +126,7 @@ tbody tr:hover{background:color-mix(in srgb,var(--accent) 5%,transparent)}
 .chip.critical{--c:var(--critical)}.chip.high{--c:var(--high)}.chip.medium{--c:var(--medium);color:#241a00}.chip.low{--c:var(--low)}.chip.info{--c:var(--info)}
 .bar{display:block;width:84px;height:6px;border-radius:99px;background:var(--line);overflow:hidden;margin-top:.35rem}
 .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--medium),var(--critical))}
-.ft{font-weight:600}.ev{color:var(--muted);font-size:.82rem;word-break:break-word;margin-top:.15rem}
+.ft{font-weight:600}.ev{color:var(--muted);font-size:.82rem;word-break:break-word;margin-top:.15rem;white-space:pre-line}
 .tag{font-size:.68rem;color:var(--muted);border:1px solid var(--line);border-radius:5px;padding:0 .35rem;margin-left:.35rem;font-weight:500}
 .cve{display:inline-block;font-size:.76rem;font-family:ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:0 .4rem;margin:0 .25rem .25rem 0}
 .kev{display:inline-block;font-size:.68rem;font-weight:800;background:var(--critical);color:#fff;border-radius:6px;padding:.05rem .4rem;margin-left:.3rem}
