@@ -1,7 +1,7 @@
 # vuln-scanner
 
 A vulnerability scanner written in Rust. It is an **orchestrator**: it runs proven external tools
-(RustScan, nuclei, Vuls), normalizes their output into one finding model, enriches CVEs with
+(RustScan, httpx, testssl.sh, nuclei, Vuls), normalizes their output into one finding model, enriches CVEs with
 NVD / EPSS / CISA KEV data, ranks findings by risk, and shows everything in a small web UI with
 exportable reports.
 
@@ -9,7 +9,10 @@ exportable reports.
 
 ## Features
 
-- **Basic scan** – open ports and services (RustScan + banner grabbing), web checks (nuclei).
+- **Basic scan** – a pipeline: open ports and services (RustScan + banner grabbing) → web services on any
+  port (httpx) → TLS audit (testssl.sh) → web and network checks (nuclei) on the ports found.
+- **Plugin manager** – a Plugins page that shows every external tool and installs, updates and removes
+  them with one click, so the installer only has to build the portal.
 - **Deep scan** – logs in over SSH and matches installed OS packages against the Vuls vulnerability
   database. Supports private keys, encrypted keys (passphrase) and passwords.
 - **Connection check phase** – a deep scan first verifies the SSH login and reports clearly why it
