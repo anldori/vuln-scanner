@@ -97,6 +97,7 @@ All configuration is through environment variables.
 | `SCANNERS` | `rustscan,httpx,testssl,ssh-audit,katana,nuclei` | Scanner plugins: `rustscan`, `portscan`, `nmap`, `httpx`, `sslscan`, `testssl`, `ssh-audit`, `katana`, `nuclei`. They run in stages (port scanners, httpx, TLS/SSH audits, katana, nuclei) whatever the order here. Tools that are not installed are skipped with a warning. |
 | `PORTS` | all 65535 (rustscan) | Port list/ranges, e.g. `22,80,8000-8100` |
 | `RUSTSCAN_BIN`, `HTTPX_BIN`, `NUCLEI_BIN`, `TESTSSL_BIN`, `SSHAUDIT_BIN`, `KATANA_BIN`, `SSLSCAN_BIN`, `NMAP_BIN` | – | Use your own binary instead of the one found in the plugin dir / `PATH` |
+| `NUCLEI_TIMEOUT_SECS` | `3600` | Time limit of the nuclei run (~21k requests per web target). On timeout nuclei is stopped and the findings so far are kept |
 | `PLUGIN_DIR` | `~/.local/share/vuln-scanner/plugins` | Where the Plugins page installs tools |
 | `GITHUB_TOKEN` | – | Optional; avoids GitHub's 60 requests/hour limit when installing plugins |
 | `NMAP_SCRIPTS` | – | Extra nmap scripts, e.g. `vulners` (**sends banners to vulners.com**, opt-in) |

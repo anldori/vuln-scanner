@@ -1,7 +1,7 @@
 //! nuclei plugin: runs `nuclei -jsonl` and converts each match into a [`Finding`].
 
 use crate::common::web_sites;
-use crate::exec::run_capture_progress;
+use crate::exec::run_capture_partial;
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
@@ -11,16 +11,23 @@ pub struct Nuclei {
     pub binary: String,
     /// Max requests per second sent by nuclei.
     pub rate_limit: u32,
+    /// Max requests per second when the target is loopback (no network or third party is affected).
+    pub loopback_rate_limit: u32,
 }
 
 impl Default for Nuclei {
     fn default() -> Self {
-        Self { binary: "nuclei".into(), rate_limit: 50 }
+        Self { binary: "nuclei".into(), rate_limit: 50, loopback_rate_limit: 150 }
     }
 }
 
 impl Nuclei {
-    fn base_args(&self) -> Vec<String> {
+    /// Request rate for `target`: the loopback limit (never below the normal one) for local targets.
+    fn rate_for(&self, target: &Target) -> u32 {
+        if target.is_loopback() { self.rate_limit.max(self.loopback_rate_limit) } else { self.rate_limit }
+    }
+
+    fn base_args(&self, rate: u32) -> Vec<String> {
         let mut a: Vec<String> = [
             "-jsonl",
             "-silent",
@@ -34,14 +41,14 @@ impl Nuclei {
         .map(|s| s.to_string())
         .collect();
         a.push("-rl".into());
-        a.push(self.rate_limit.to_string());
-        // Progress as JSON lines on stderr (parsed by `stats_line`). Not combined with -silent, which hides it.
+        a.push(rate.to_string());
+        // Progress as JSON lines on stderr (parsed by `stats_line`); works together with -silent.
         a.extend(["-stats", "-sj", "-si", "20"].map(String::from));
         a
     }
 
     pub fn build_args(&self, target: &Target, endpoints: &[String]) -> Vec<String> {
-        let mut a = self.base_args();
+        let mut a = self.base_args(self.rate_for(target));
         // Target is the value of `-u`, so it can never be parsed as another flag.
         a.push("-u".into());
         a.push(target.as_arg());
@@ -53,8 +60,8 @@ impl Nuclei {
     }
 
     /// Second pass over crawled URLs with query parameters: only the DAST (fuzzing) templates run.
-    pub fn build_dast_args(&self, urls: &[String]) -> Vec<String> {
-        let mut a = self.base_args();
+    pub fn build_dast_args(&self, target: &Target, urls: &[String]) -> Vec<String> {
+        let mut a = self.base_args(self.rate_for(target));
         a.push("-dast".into());
         for u in urls {
             a.push("-u".into());
@@ -76,26 +83,38 @@ impl Scanner for Nuclei {
             opts.log(&format!("nuclei: also probing {} web port(s): {}", extra.len(), extra.join(", ")));
         }
         let n_hosts = extra.len() + 1;
-        let out = run_capture_progress(&self.binary, &self.build_args(target, &extra), opts.timeout_secs, |l| {
+        let timeout = nuclei_timeout(opts.timeout_secs);
+        let (out, timed_out) = run_capture_partial(&self.binary, &self.build_args(target, &extra), timeout, |l| {
             if let Some(m) = stats_line(l, n_hosts) {
                 opts.log(&format!("nuclei: {m}"));
             }
         })
         .await?;
         let mut findings = parse_jsonl(&out);
+        if timed_out {
+            opts.log(&format!(
+                "nuclei: stopped at the {timeout}s limit, keeping the {} finding(s) found so far (raise NUCLEI_TIMEOUT_SECS, or scan fewer ports)",
+                findings.len()
+            ));
+        }
         // URLs with parameters found by the crawler get a fuzzing pass; a failure here keeps the first pass.
         let dast = pick_dast_urls(&opts.urls());
         if !dast.is_empty() {
             opts.log(&format!("nuclei: fuzzing {} crawled URL(s) with parameters (DAST templates)", dast.len()));
             let n = dast.len();
-            let r = run_capture_progress(&self.binary, &self.build_dast_args(&dast), opts.timeout_secs.min(1200), |l| {
+            let r = run_capture_partial(&self.binary, &self.build_dast_args(target, &dast), timeout.min(1200), |l| {
                 if let Some(m) = stats_line(l, n) {
                     opts.log(&format!("nuclei (DAST): {m}"));
                 }
             })
             .await;
             match r {
-                Ok(o) => findings.extend(parse_jsonl(&o)),
+                Ok((o, cut)) => {
+                    if cut {
+                        opts.log("nuclei: DAST pass stopped at its time limit, keeping partial results");
+                    }
+                    findings.extend(parse_jsonl(&o));
+                }
                 Err(e) => opts.log(&format!("nuclei: DAST pass failed, keeping the first pass: {e:#}")),
             }
         }
@@ -113,6 +132,13 @@ fn stats_line(line: &str, n_targets: usize) -> Option<String> {
         "{}% ({}/{} requests), {} matched, {} errors, {} rps, elapsed {}, {} target(s)",
         f("percent"), f("requests"), f("total"), f("matched"), f("errors"), f("rps"), f("duration"), n_targets
     ))
+}
+
+/// Time limit for one nuclei run: `NUCLEI_TIMEOUT_SECS`, default one hour (never below the generic scan timeout).
+/// Nuclei sends ~21k requests per web target, so a few targets at 50 req/s take far longer than the generic 900s.
+fn nuclei_timeout(generic: u64) -> u64 {
+    let v = std::env::var("NUCLEI_TIMEOUT_SECS").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&v| v > 0);
+    v.unwrap_or(3600).max(generic)
 }
 
 /// Max extra endpoints handed to nuclei in one run.
@@ -368,13 +394,29 @@ mod tests {
     }
 
     #[test]
+    fn loopback_targets_get_the_higher_rate_limit() {
+        let n = Nuclei::default();
+        let rl = |t: &str| {
+            let a = n.build_args(&Target::parse(t).unwrap(), &[]);
+            a[a.iter().position(|x| x == "-rl").unwrap() + 1].clone()
+        };
+        assert_eq!(rl("127.0.0.1"), "150");
+        assert_eq!(rl("::1"), "150");
+        assert_eq!(rl("127.0.0.0/8"), "150");
+        assert_eq!(rl("localhost"), "150");
+        assert_eq!(rl("10.0.0.5"), "50");
+        assert_eq!(rl("0.0.0.0/0"), "50");
+        assert_eq!(rl("example.com"), "50");
+    }
+
+    #[test]
     fn dast_pass_only_takes_parameterised_urls_once_per_shape() {
         let urls: Vec<String> = ["http://h:80/a", "http://h:80/s?id=1", "http://h:80/s?id=2", "http://h:80/s?id=3&q=x", "http://h:80/s?q=1&id=9", "ftp://h/x?a=1", "http://h:80/p?"]
             .iter()
             .map(|s| s.to_string())
             .collect();
         assert_eq!(pick_dast_urls(&urls), ["http://h:80/s?id=1", "http://h:80/s?id=3&q=x"]);
-        let a = Nuclei::default().build_dast_args(&urls[1..2]);
+        let a = Nuclei::default().build_dast_args(&Target::parse("10.0.0.5").unwrap(), &urls[1..2]);
         assert!(a.contains(&"-dast".to_string()) && a.windows(2).any(|w| w == ["-u", "http://h:80/s?id=1"]));
     }
 

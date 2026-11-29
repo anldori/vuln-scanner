@@ -55,6 +55,16 @@ impl Target {
         Ok(Target::Host(s.to_ascii_lowercase()))
     }
 
+    /// True when the target can only be on this machine (loopback IP/CIDR or `localhost`): nothing but local
+    /// loopback traffic is generated, so tools may run at a higher request rate.
+    pub fn is_loopback(&self) -> bool {
+        match self {
+            Target::Ip(i) => i.is_loopback(),
+            Target::Cidr(n) => n.network().is_loopback() && n.broadcast().is_loopback(),
+            Target::Host(h) => h == "localhost",
+        }
+    }
+
     /// Value to pass to external tools.
     pub fn as_arg(&self) -> String {
         match self {

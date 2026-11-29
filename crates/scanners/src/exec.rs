@@ -62,8 +62,37 @@ async fn run_output_with(
     args: &[String],
     timeout_secs: u64,
     env: &[(String, String)],
-    mut on_stderr: impl FnMut(&str),
+    on_stderr: impl FnMut(&str),
 ) -> Result<(std::process::ExitStatus, String, String)> {
+    match run_core(binary, args, timeout_secs, env, on_stderr).await? {
+        (Some(status), out, err) => Ok((status, out, err)),
+        (None, ..) => bail!("`{binary}` timed out after {timeout_secs}s"),
+    }
+}
+
+/// Like [`run_capture_progress`], but a timeout is not an error: the process is killed and the stdout produced so
+/// far is returned with `true`. For tools that stream results (nuclei JSONL), so a long scan keeps its findings.
+pub async fn run_capture_partial(binary: &str, args: &[String], timeout_secs: u64, on_stderr: impl FnMut(&str)) -> Result<(String, bool)> {
+    let (status, out, err) = run_core(binary, args, timeout_secs, &[], on_stderr).await?;
+    match status {
+        None => Ok((out, true)),
+        Some(st) if st.success() => Ok((out, false)),
+        Some(st) => {
+            let tail: String = err.trim().chars().rev().take(500).collect::<Vec<_>>().into_iter().rev().collect();
+            bail!("`{binary}` exited with {st}: {tail}")
+        }
+    }
+}
+
+/// Core runner. The exit status is `None` when the timeout hit (the tree is killed); the output read so far is
+/// returned either way.
+async fn run_core(
+    binary: &str,
+    args: &[String],
+    timeout_secs: u64,
+    env: &[(String, String)],
+    mut on_stderr: impl FnMut(&str),
+) -> Result<(Option<std::process::ExitStatus>, String, String)> {
     let mut child = Command::new(binary)
         .args(args)
         .envs(env.iter().map(|(k, v)| (k, v)))
@@ -79,9 +108,10 @@ async fn run_output_with(
     let mut stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     let mut stderr = child.stderr.take().ok_or_else(|| anyhow!("no stderr"))?;
 
+    // Declared outside the future so that what was read survives a timeout.
+    let mut out = String::new();
+    let mut err = String::new();
     let work = async {
-        let mut out = String::new();
-        let mut err = String::new();
         let read_err = async {
             let mut lines = tokio::io::BufReader::new(&mut stderr).lines();
             while let Some(line) = lines.next_line().await? {
@@ -93,16 +123,37 @@ async fn run_output_with(
             }
             std::io::Result::Ok(())
         };
-        let (r1, r2) = tokio::join!(stdout.read_to_string(&mut out), read_err);
+        let (r1, r2) = tokio::join!(read_all_lossy(&mut stdout, &mut out), read_err);
         r1?;
         r2?;
-        let status = child.wait().await?;
-        anyhow::Ok((status, out, err))
+        anyhow::Ok(child.wait().await?)
     };
 
-    tokio::time::timeout(Duration::from_secs(timeout_secs), work)
-        .await
-        .map_err(|_| anyhow!("`{binary}` timed out after {timeout_secs}s"))?
+    let status = match tokio::time::timeout(Duration::from_secs(timeout_secs), work).await {
+        Ok(r) => Some(r?),
+        Err(_) => None,
+    };
+    Ok((status, out, err))
+}
+
+/// Append stdout to `out` as it arrives (so a timeout keeps the partial output); invalid UTF-8 is replaced.
+async fn read_all_lossy(r: &mut tokio::process::ChildStdout, out: &mut String) -> std::io::Result<()> {
+    let mut buf = [0u8; 8192];
+    let mut pending: Vec<u8> = Vec::new();
+    loop {
+        let n = r.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        pending.extend_from_slice(&buf[..n]);
+        // Only flush up to the last newline so a multi-byte char is never split across reads.
+        if let Some(i) = pending.iter().rposition(|&b| b == b'\n') {
+            out.push_str(&String::from_utf8_lossy(&pending[..=i]));
+            pending.drain(..=i);
+        }
+    }
+    out.push_str(&String::from_utf8_lossy(&pending));
+    Ok(())
 }
 
 /// True if `binary` is an existing file path or is found on `PATH`.
@@ -184,6 +235,17 @@ mod tests {
         let pid: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
         assert!(dead_soon(pid).await, "the grandchild `sleep` survived the cancellation");
         let _ = std::fs::remove_file(pidfile);
+    }
+
+    #[tokio::test]
+    async fn partial_run_keeps_output_read_before_the_timeout() {
+        let a: Vec<String> = vec!["-c".into(), "echo first; echo second; sleep 30".into()];
+        let (out, timed_out) = run_capture_partial("sh", &a, 1, |_| {}).await.unwrap();
+        assert!(timed_out);
+        assert_eq!(out, "first\nsecond\n");
+        let b: Vec<String> = vec!["-c".into(), "echo ok".into()];
+        let (out, timed_out) = run_capture_partial("sh", &b, 5, |_| {}).await.unwrap();
+        assert!(!timed_out && out.trim() == "ok");
     }
 
     #[tokio::test]
