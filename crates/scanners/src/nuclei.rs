@@ -1,6 +1,6 @@
 //! nuclei plugin: runs `nuclei -jsonl` and converts each match into a [`Finding`].
 
-use crate::common::probe_host;
+use crate::common::web_sites;
 use crate::exec::run_capture;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -20,7 +20,7 @@ impl Default for Nuclei {
 }
 
 impl Nuclei {
-    pub fn build_args(&self, target: &Target, endpoints: &[String]) -> Vec<String> {
+    fn base_args(&self) -> Vec<String> {
         let mut a: Vec<String> = [
             "-jsonl",
             "-silent",
@@ -35,12 +35,28 @@ impl Nuclei {
         .collect();
         a.push("-rl".into());
         a.push(self.rate_limit.to_string());
+        a
+    }
+
+    pub fn build_args(&self, target: &Target, endpoints: &[String]) -> Vec<String> {
+        let mut a = self.base_args();
         // Target is the value of `-u`, so it can never be parsed as another flag.
         a.push("-u".into());
         a.push(target.as_arg());
         for e in endpoints {
             a.push("-u".into());
             a.push(e.clone());
+        }
+        a
+    }
+
+    /// Second pass over crawled URLs with query parameters: only the DAST (fuzzing) templates run.
+    pub fn build_dast_args(&self, urls: &[String]) -> Vec<String> {
+        let mut a = self.base_args();
+        a.push("-dast".into());
+        for u in urls {
+            a.push("-u".into());
+            a.push(u.clone());
         }
         a
     }
@@ -58,34 +74,46 @@ impl Scanner for Nuclei {
             opts.log(&format!("nuclei: also probing {} web port(s): {}", extra.len(), extra.join(", ")));
         }
         let out = run_capture(&self.binary, &self.build_args(target, &extra), opts.timeout_secs).await?;
-        Ok(parse_jsonl(&out))
+        let mut findings = parse_jsonl(&out);
+        // URLs with parameters found by the crawler get a fuzzing pass; a failure here keeps the first pass.
+        let dast = pick_dast_urls(&opts.urls());
+        if !dast.is_empty() {
+            opts.log(&format!("nuclei: fuzzing {} crawled URL(s) with parameters (DAST templates)", dast.len()));
+            match run_capture(&self.binary, &self.build_dast_args(&dast), opts.timeout_secs.min(1200)).await {
+                Ok(o) => findings.extend(parse_jsonl(&o)),
+                Err(e) => opts.log(&format!("nuclei: DAST pass failed, keeping the first pass: {e:#}")),
+            }
+        }
+        Ok(findings)
     }
 }
 
 /// Max extra endpoints handed to nuclei in one run.
 const MAX_ENDPOINTS: usize = 256;
+/// Max crawled URLs fuzzed by the DAST pass (about 120 requests each).
+const MAX_DAST_URLS: usize = 40;
 
-/// Build `scheme://host:port` URLs for the web services among `findings` (open ports whose service is
-/// `http`/`https`). Default ports (80 for http, 443 for https) are skipped because nuclei already probes
-/// them from the plain target. For a hostname target the name is kept as the host (virtual hosting, TLS SNI).
+/// `scheme://host:port` URLs for the web services among `findings` (see [`web_sites`]); default ports are
+/// skipped because nuclei already probes them from the plain target.
 pub fn web_endpoints(target: &Target, findings: &[Finding]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for f in findings {
-        let (Some(port), Some(svc)) = (f.port, f.service.as_deref()) else { continue };
-        let scheme = match svc {
-            "http" => "http",
-            "https" => "https",
-            _ => continue,
-        };
-        if f.protocol.as_deref().is_some_and(|p| p != "tcp") || matches!((scheme, port), ("http", 80) | ("https", 443)) {
+    web_sites(target, findings, true, MAX_ENDPOINTS).into_iter().map(|s| s.url).collect()
+}
+
+/// Crawled URLs worth fuzzing: they carry query parameters. One per (path, parameter names).
+pub fn pick_dast_urls(urls: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for u in urls {
+        let Some((path, query)) = u.split_once('?') else { continue };
+        let mut names: Vec<&str> = query.split('&').filter_map(|kv| kv.split('=').next()).filter(|n| !n.is_empty()).collect();
+        if names.is_empty() || !(u.starts_with("http://") || u.starts_with("https://")) {
             continue;
         }
-        let Some(host) = probe_host(target, f) else { continue };
-        let url = format!("{scheme}://{host}:{port}");
-        if !out.contains(&url) {
-            out.push(url);
+        names.sort_unstable();
+        if seen.insert((path.to_string(), names.join(","))) {
+            out.push(u.clone());
         }
-        if out.len() >= MAX_ENDPOINTS {
+        if out.len() >= MAX_DAST_URLS {
             break;
         }
     }
@@ -300,6 +328,17 @@ mod tests {
         // Hostname target keeps the name instead of the resolved IP.
         let t = Target::parse("example.com").unwrap();
         assert_eq!(web_endpoints(&t, &f[1..2]), ["http://example.com:8080"]);
+    }
+
+    #[test]
+    fn dast_pass_only_takes_parameterised_urls_once_per_shape() {
+        let urls: Vec<String> = ["http://h:80/a", "http://h:80/s?id=1", "http://h:80/s?id=2", "http://h:80/s?id=3&q=x", "http://h:80/s?q=1&id=9", "ftp://h/x?a=1", "http://h:80/p?"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(pick_dast_urls(&urls), ["http://h:80/s?id=1", "http://h:80/s?id=3&q=x"]);
+        let a = Nuclei::default().build_dast_args(&urls[1..2]);
+        assert!(a.contains(&"-dast".to_string()) && a.windows(2).any(|w| w == ["-u", "http://h:80/s?id=1"]));
     }
 
     #[test]

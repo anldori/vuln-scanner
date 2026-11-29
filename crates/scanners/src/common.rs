@@ -28,6 +28,56 @@ pub fn open_tcp_ports(found: &[Finding]) -> Vec<(&Finding, u16)> {
         .collect()
 }
 
+/// A web service found by earlier plugins.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Site {
+    /// `scheme://host:port` (hostname when the scan target is a name, so virtual hosting works).
+    pub url: String,
+    /// Host as recorded in findings (IP), so new findings line up with the existing ones.
+    pub host: String,
+    pub port: u16,
+    pub scheme: &'static str,
+    pub service: String,
+}
+
+/// Web services (`http`/`https` on a TCP port) among `found`, one per URL, at most `max`. With `skip_default`,
+/// http:80 and https:443 are left out (nuclei already probes them from the plain target).
+pub fn web_sites(target: &Target, found: &[Finding], skip_default: bool, max: usize) -> Vec<Site> {
+    let mut out: Vec<Site> = Vec::new();
+    for f in found {
+        let (Some(port), Some(svc)) = (f.port, f.service.as_deref()) else { continue };
+        let scheme = match svc {
+            "http" => "http",
+            "https" => "https",
+            _ => continue,
+        };
+        if f.protocol.as_deref().is_some_and(|p| p != "tcp") || (skip_default && matches!((scheme, port), ("http", 80) | ("https", 443))) {
+            continue;
+        }
+        let Some(h) = probe_host(target, f) else { continue };
+        let url = format!("{scheme}://{h}:{port}");
+        if !out.iter().any(|s| s.url == url) {
+            out.push(Site { url, host: f.host.clone(), port, scheme, service: svc.to_string() });
+        }
+        if out.len() >= max {
+            break;
+        }
+    }
+    out
+}
+
+/// Ports with an `ssh` service among `found`: `(finding, port, bare host)`; at most `max`.
+pub fn ssh_ports<'a>(target: &Target, found: &'a [Finding], max: usize) -> Vec<(&'a Finding, u16, String)> {
+    let ssh: std::collections::HashSet<(&str, u16)> =
+        found.iter().filter(|f| f.service.as_deref() == Some("ssh")).filter_map(|f| Some((f.host.as_str(), f.port?))).collect();
+    open_tcp_ports(found)
+        .into_iter()
+        .filter(|(f, p)| ssh.contains(&(f.host.as_str(), *p)))
+        .filter_map(|(f, p)| Some((f, p, probe_host(target, f)?.trim_matches(['[', ']']).to_string())))
+        .take(max)
+        .collect()
+}
+
 /// Ports that speak TLS from the first byte (besides anything identified as https).
 const TLS_PORTS: &[u16] = &[443, 465, 636, 853, 993, 995, 8443, 9443];
 

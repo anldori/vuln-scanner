@@ -233,12 +233,16 @@ impl Installer {
         let ver = match d.install {
             Install::None => bail!("{} is built in", d.name),
             Install::Release { repo, prefix, ext, bin, os } => self.install_release(d, repo, prefix, ext, bin, os, log).await?,
-            Install::SourceTree { repo, branch } => self.install_tree(d, repo, branch, log).await?,
+            Install::SourceTree { repo, branch, latest_tag, expect } => self.install_tree(d, repo, branch, latest_tag, expect, log).await?,
             Install::Cargo { krate } => self.install_cargo(d, krate, log).await?,
             Install::Apt { pkg } => self.install_apt(d, pkg, pw, log).await?,
         };
         if !matches!(self.reg.resolve(d), Resolved::Found { .. }) {
             bail!("installed, but the server cannot find a working {} afterwards", d.name);
+        }
+        if let Some(v) = &ver {
+            // Shown on the Plugins page for tools that have no version flag.
+            let _ = std::fs::write(self.reg.plugin_dir.join(d.id).join(".version"), v);
         }
         if d.id == "nuclei" {
             if let Resolved::Found { path, .. } = self.reg.resolve(d) {
@@ -339,6 +343,11 @@ impl Installer {
 
     /// Run the fresh binary once so a broken download never replaces a working install.
     async fn smoke(&self, d: &PluginDef, path: &Path) -> Result<Option<String>> {
+        Ok(self.smoke_text(d, path).await?.0)
+    }
+
+    /// Like [`Self::smoke`], also returning what the tool printed.
+    async fn smoke_text(&self, d: &PluginDef, path: &Path) -> Result<(Option<String>, String)> {
         let (p, arg, id) = (path.to_string_lossy().into_owned(), d.version_arg, d.id);
         let out = tokio::task::spawn_blocking(move || {
             if id == "httpx" && !is_projectdiscovery(&p) {
@@ -347,18 +356,30 @@ impl Installer {
             probe(&p, arg).ok_or_else(|| anyhow!("the downloaded binary does not run"))
         })
         .await??;
-        Ok(first_version(&out))
+        Ok((first_version(&out), out))
     }
 
-    async fn install_tree(&self, d: &PluginDef, repo: &str, branch: &str, log: &Log) -> Result<Option<String>> {
-        log.line(format!("looking up {repo} branch {branch}"));
-        let b = self.api_json(&format!("/repos/{repo}/branches/{branch}")).await?;
-        let sha = b["commit"]["sha"].as_str().unwrap_or("").chars().take(7).collect::<String>();
-        log.line(format!("commit {sha}"));
+    async fn install_tree(&self, d: &PluginDef, repo: &str, branch: &str, latest_tag: bool, expect: &str, log: &Log) -> Result<Option<String>> {
+        // What to download: the latest release tag, or the head of a branch.
+        let (git_ref, label, tag_version) = if latest_tag {
+            log.line(format!("looking up the latest release of {repo}"));
+            let rel = self.api_json(&format!("/repos/{repo}/releases/latest")).await?;
+            let tag = rel["tag_name"].as_str().unwrap_or("").to_string();
+            if tag.is_empty() || !tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+                bail!("the latest release of {repo} has an unusable tag name");
+            }
+            (format!("refs/tags/{tag}"), tag.clone(), Some(tag.trim_start_matches('v').to_string()))
+        } else {
+            log.line(format!("looking up {repo} branch {branch}"));
+            let b = self.api_json(&format!("/repos/{repo}/branches/{branch}")).await?;
+            let sha = b["commit"]["sha"].as_str().unwrap_or("").chars().take(7).collect::<String>();
+            (format!("refs/heads/{branch}"), format!("commit {sha}"), None)
+        };
+        log.line(format!("version: {label}"));
         log.line("note: this project publishes no checksums; trusting GitHub over HTTPS");
         let tmp = self.tmp_dir()?;
         let archive = tmp.0.join("tree.tgz");
-        self.download(&format!("{}/{repo}/archive/refs/heads/{branch}.tar.gz", self.web_base), &archive, MAX_DOWNLOAD, log).await?;
+        self.download(&format!("{}/{repo}/archive/{git_ref}.tar.gz", self.web_base), &archive, MAX_DOWNLOAD, log).await?;
         let tree = tmp.0.join("tree");
         let (a, t) = (archive.clone(), tree.clone());
         let (files, skipped) = tokio::task::spawn_blocking(move || extract_tree(&a, &t)).await??;
@@ -367,7 +388,11 @@ impl Installer {
         if !entry.is_file() {
             bail!("{} not found in the downloaded tree", d.bins[0]);
         }
-        let ver = self.smoke(d, &entry).await.context("smoke test")?;
+        let (ver, text) = self.smoke_text(d, &entry).await.context("smoke test")?;
+        if !expect.is_empty() && !text.to_ascii_lowercase().contains(expect) {
+            let head: String = text.trim().chars().take(200).collect();
+            bail!("smoke test: unexpected output (is a required interpreter such as python3 missing?): {head}");
+        }
         let dest = self.reg.plugin_dir.join(d.id);
         let old = tmp.0.join("old");
         if dest.exists() {
@@ -377,7 +402,7 @@ impl Installer {
             let _ = std::fs::rename(&old, &dest); // put the old one back
             return Err(anyhow!(e).context("move into plugin dir"));
         }
-        Ok(ver)
+        Ok(tag_version.or(ver))
     }
 
     async fn install_cargo(&self, d: &PluginDef, krate: &str, log: &Log) -> Result<Option<String>> {
@@ -498,10 +523,11 @@ pub fn pick_assets(rel: &serde_json::Value, prefix: &str, ext: Ext, os: &str, ar
         Ext::TarGz => "tar.gz",
     };
     let archive_name = format!("{prefix}_{version}_{os}_{arch}.{e}");
-    let sums_name = format!("{prefix}_{version}_checksums.txt");
+    // Projects name the file `<prefix>_<ver>_checksums.txt` (nuclei, httpx, vuls) or `<prefix>-<ver>-checksums.txt` (katana).
+    let sums_names = [format!("{prefix}_{version}_checksums.txt"), format!("{prefix}-{version}-checksums.txt")];
     let find = |name: &str| rel["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"].as_str() == Some(name))).and_then(|x| x["browser_download_url"].as_str()).map(String::from);
     let archive_url = find(&archive_name).ok_or_else(|| anyhow!("release {tag} has no asset `{archive_name}`"))?;
-    let sums_url = find(&sums_name).ok_or_else(|| anyhow!("release {tag} has no checksums file `{sums_name}`; refusing to install unverified"))?;
+    let sums_url = sums_names.iter().find_map(|n| find(n)).ok_or_else(|| anyhow!("release {tag} has no checksums file `{}`; refusing to install unverified", sums_names[0]))?;
     Ok(Picked { version, archive_name, archive_url, sums_url })
 }
 
@@ -687,6 +713,7 @@ mod tests {
 
     static FAKE: PluginDef = PluginDef {
         install: Install::Release { repo: "o/faketool", prefix: "faketool", ext: Ext::Zip, bin: "faketool", os: ("linux", "macOS") },
+        stage: 0,
         id: "faketool",
         name: "Fake tool",
         group: crate::plugins::Group::Optional,
@@ -782,6 +809,11 @@ mod tests {
         let p = pick_assets(&rel, "vuls", Ext::TarGz, "linux", "amd64").unwrap();
         assert_eq!((p.version.as_str(), p.archive_url.as_str(), p.sums_url.as_str()), ("0.43.0", "https://x/a", "https://x/s"));
         assert!(pick_assets(&rel, "vuls", Ext::TarGz, "linux", "arm64").is_err());
+        let katana = serde_json::json!({"tag_name":"v1.8.0","assets":[
+            {"name":"katana_1.8.0_linux_amd64.zip","browser_download_url":"https://x/k"},
+            {"name":"katana-1.8.0-checksums.txt","browser_download_url":"https://x/ks"}]});
+        let p = pick_assets(&katana, "katana", Ext::Zip, "linux", "amd64").unwrap();
+        assert_eq!((p.archive_url.as_str(), p.sums_url.as_str()), ("https://x/k", "https://x/ks"));
         let no_sums = serde_json::json!({"tag_name":"v1","assets":[{"name":"t_1_linux_amd64.zip","browser_download_url":"https://x"}]});
         assert!(pick_assets(&no_sums, "t", Ext::Zip, "linux", "amd64").unwrap_err().to_string().contains("checksums"));
     }

@@ -14,6 +14,21 @@ pub async fn run_capture(binary: &str, args: &[String], timeout_secs: u64) -> Re
 
 /// Like [`run_capture`], with extra environment variables for the child (e.g. `SSH_ASKPASS`).
 pub async fn run_capture_env(binary: &str, args: &[String], timeout_secs: u64, env: &[(String, String)]) -> Result<String> {
+    let (status, out, err) = run_output(binary, args, timeout_secs, env).await?;
+    if !status.success() {
+        let tail: String = err.trim().chars().rev().take(500).collect::<Vec<_>>().into_iter().rev().collect();
+        bail!("`{binary}` exited with {status}: {tail}");
+    }
+    Ok(out)
+}
+
+/// Run a tool whose exit status carries information rather than failure (e.g. ssh-audit exits non-zero when it
+/// finds problems): returns stdout whatever the status. Still errors when it cannot start or times out.
+pub async fn run_capture_any_status(binary: &str, args: &[String], timeout_secs: u64) -> Result<String> {
+    Ok(run_output(binary, args, timeout_secs, &[]).await?.1)
+}
+
+async fn run_output(binary: &str, args: &[String], timeout_secs: u64, env: &[(String, String)]) -> Result<(std::process::ExitStatus, String, String)> {
     let mut child = Command::new(binary)
         .args(args)
         .envs(env.iter().map(|(k, v)| (k, v)))
@@ -37,15 +52,9 @@ pub async fn run_capture_env(binary: &str, args: &[String], timeout_secs: u64, e
         anyhow::Ok((status, out, err))
     };
 
-    let (status, out, err) = tokio::time::timeout(Duration::from_secs(timeout_secs), work)
+    tokio::time::timeout(Duration::from_secs(timeout_secs), work)
         .await
-        .map_err(|_| anyhow!("`{binary}` timed out after {timeout_secs}s"))??;
-
-    if !status.success() {
-        let tail: String = err.trim().chars().rev().take(500).collect::<Vec<_>>().into_iter().rev().collect();
-        bail!("`{binary}` exited with {status}: {tail}");
-    }
-    Ok(out)
+        .map_err(|_| anyhow!("`{binary}` timed out after {timeout_secs}s"))?
 }
 
 /// True if `binary` is an existing file path or is found on `PATH`.

@@ -131,15 +131,29 @@ pub struct ScanOptions {
     /// Findings of the plugins that already ran in this scan (port scanners first, then httpx...), so later
     /// plugins (httpx, sslscan, nuclei) can aim at the open ports / web services found so far.
     pub found: Vec<Finding>,
+    /// URLs discovered by crawlers (katana); shared between all plugins of one scan, so it survives the
+    /// per-plugin `clone()` of these options. Use [`ScanOptions::add_urls`] / [`ScanOptions::urls`].
+    pub url_sink: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Default for ScanOptions {
     fn default() -> Self {
-        Self { timeout_secs: 900, ssh: None, progress: None, found: Vec::new() }
+        Self { timeout_secs: 900, ssh: None, progress: None, found: Vec::new(), url_sink: Default::default() }
     }
 }
 
 impl ScanOptions {
+    /// Record URLs found by a crawler for later plugins (nuclei DAST pass).
+    pub fn add_urls(&self, urls: impl IntoIterator<Item = String>) {
+        if let Ok(mut g) = self.url_sink.lock() {
+            g.extend(urls);
+        }
+    }
+
+    pub fn urls(&self) -> Vec<String> {
+        self.url_sink.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
     fn emit(&self, level: &str, phase: Option<&str>, msg: &str) {
         if let Some(p) = &self.progress {
             (p.0)(level, phase, msg);
@@ -205,7 +219,7 @@ mod tests {
     #[test]
     fn debug_never_prints_secrets() {
         for c in [SshCreds::key("u", 22, KEY, Some("hunter2")).unwrap(), SshCreds::password("u", 22, "hunter2").unwrap()] {
-            let s = format!("{:?} {:?}", c, ScanOptions { timeout_secs: 1, ssh: Some(c.clone()), progress: None, found: vec![] });
+            let s = format!("{:?} {:?}", c, ScanOptions { timeout_secs: 1, ssh: Some(c.clone()), progress: None, found: vec![], url_sink: Default::default() });
             assert!(!s.contains("AAAA") && !s.contains("hunter2") && s.contains("redacted"), "{s}");
         }
     }

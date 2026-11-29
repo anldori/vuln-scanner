@@ -162,16 +162,8 @@ impl Worker {
             ev.warn(n.clone());
             errors.push(n);
         }
-        // Plugins that aim at ports found earlier run after the port scanners: httpx, then the TLS audits (sslscan/testssl), then nuclei.
-        // The sort is stable, so everything else keeps its configured order.
-        let mut order: Vec<&Box<dyn Scanner>> = scanners.iter().collect();
-        order.sort_by_key(|s| match s.name() {
-            "httpx" => 1,
-            "sslscan" | "testssl" => 2,
-            "nuclei" => 3,
-            _ => 0,
-        });
-        for sc in order {
+        // `scanners` is already in run order (registry sorts by stage), so later plugins can use what earlier ones found.
+        for sc in &scanners {
             let name = sc.name();
             // Hand over what was found so far (open ports, web services).
             let sc_opts = ScanOptions { found: findings.clone(), ..opts.clone() };

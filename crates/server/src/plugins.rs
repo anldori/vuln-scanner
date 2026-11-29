@@ -13,7 +13,7 @@ use vs_core::Scanner;
 use vs_report::esc;
 use vs_scanners::exec::which;
 use vs_scanners::httpx::is_projectdiscovery;
-use vs_scanners::{is_available, Httpx, Nmap, Nuclei, PortScan, RustScan, SslScan, TestSsl, Vuls};
+use vs_scanners::{is_available, Httpx, Katana, Nmap, Nuclei, PortScan, RustScan, SshAudit, SslScan, TestSsl, Vuls};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -37,8 +37,9 @@ pub enum Install {
     /// Single binary from the latest GitHub release: `<prefix>_<ver>_<os>_<arch>.<ext>` plus `<prefix>_<ver>_checksums.txt`
     /// (sha256 verified). `os` = (linux, macOS) spelling used by that project.
     Release { repo: &'static str, prefix: &'static str, ext: Ext, bin: &'static str, os: (&'static str, &'static str) },
-    /// Whole source tree of a branch (tools without releases, e.g. testssl.sh). No checksum is published.
-    SourceTree { repo: &'static str, branch: &'static str },
+    /// Whole source tree of a branch or of the latest release tag (tools that publish no binaries, e.g. testssl.sh,
+    /// ssh-audit). No checksum is published. `expect` must appear (case-insensitively) in the tool's smoke-test output.
+    SourceTree { repo: &'static str, branch: &'static str, latest_tag: bool, expect: &'static str },
     /// `cargo install <krate> --root <plugin dir>/<id>`.
     Cargo { krate: &'static str },
     /// Distribution package, installed with sudo (fixed command, never user input).
@@ -47,6 +48,8 @@ pub enum Install {
 
 pub struct PluginDef {
     pub install: Install,
+    /// Run order inside a scan: 0 port scanners, 1 web discovery, 2 service audits (TLS, SSH), 3 crawler, 4 nuclei.
+    pub stage: u8,
     pub id: &'static str,
     pub name: &'static str,
     pub group: Group,
@@ -65,25 +68,31 @@ pub struct PluginDef {
 }
 
 pub const CATALOG: &[PluginDef] = &[
-    PluginDef { install: Install::Cargo { krate: "rustscan" }, id: "rustscan", name: "RustScan", group: Group::Core, desc: "Fast discovery of open ports (all 65535); banners are grabbed by the built-in prober.",
+    PluginDef { install: Install::Cargo { krate: "rustscan" }, stage: 0, id: "rustscan", name: "RustScan", group: Group::Core, desc: "Fast discovery of open ports (all 65535); banners are grabbed by the built-in prober.",
         bins: &["rustscan"], env: "RUSTSCAN_BIN", version_arg: "--version", scanner: Some("rustscan"), implemented: true, hint: "cargo install rustscan" },
-    PluginDef { install: Install::Release { repo: "projectdiscovery/httpx", prefix: "httpx", ext: Ext::Zip, bin: "httpx", os: ("linux", "macOS") }, id: "httpx", name: "httpx", group: Group::Core, desc: "Finds web services on any port (title, server, technologies) and feeds nuclei and the TLS audit.",
+    PluginDef { install: Install::Release { repo: "projectdiscovery/httpx", prefix: "httpx", ext: Ext::Zip, bin: "httpx", os: ("linux", "macOS") }, stage: 1, id: "httpx", name: "httpx", group: Group::Core, desc: "Finds web services on any port (title, server, technologies) and feeds nuclei and the TLS audit.",
         bins: &["httpx-pd", "httpx"], env: "HTTPX_BIN", version_arg: "-version", scanner: Some("httpx"), implemented: true, hint: "" },
-    PluginDef { install: Install::Release { repo: "projectdiscovery/nuclei", prefix: "nuclei", ext: Ext::Zip, bin: "nuclei", os: ("linux", "macOS") }, id: "nuclei", name: "nuclei", group: Group::Core, desc: "Template-based vulnerability checks for web and network services.",
+    PluginDef { install: Install::Release { repo: "projectdiscovery/nuclei", prefix: "nuclei", ext: Ext::Zip, bin: "nuclei", os: ("linux", "macOS") }, stage: 4, id: "nuclei", name: "nuclei", group: Group::Core, desc: "Template-based vulnerability checks for web and network services.",
         bins: &["nuclei"], env: "NUCLEI_BIN", version_arg: "-version", scanner: Some("nuclei"), implemented: true, hint: "" },
-    PluginDef { install: Install::Release { repo: "future-architect/vuls", prefix: "vuls", ext: Ext::TarGz, bin: "vuls", os: ("linux", "darwin") }, id: "vuls", name: "Vuls", group: Group::Core, desc: "Deep scan over SSH: installed OS packages matched against a vulnerability DB (~15 GB).",
+    PluginDef { install: Install::Release { repo: "future-architect/vuls", prefix: "vuls", ext: Ext::TarGz, bin: "vuls", os: ("linux", "darwin") }, stage: 0, id: "vuls", name: "Vuls", group: Group::Core, desc: "Deep scan over SSH: installed OS packages matched against a vulnerability DB (~15 GB).",
         bins: &["vuls"], env: "VULS_BIN", version_arg: "-v", scanner: None, implemented: true, hint: "" },
-    PluginDef { install: Install::SourceTree { repo: "drwetter/testssl.sh", branch: "3.2" }, id: "testssl", name: "testssl.sh", group: Group::Core, desc: "In-depth TLS/SSL audit (protocols, ciphers, known attacks, certificate).",
+    PluginDef { install: Install::SourceTree { repo: "drwetter/testssl.sh", branch: "3.2", latest_tag: false, expect: "testssl" }, stage: 2, id: "testssl", name: "testssl.sh", group: Group::Core, desc: "In-depth TLS/SSL audit (protocols, ciphers, known attacks, certificate).",
         bins: &["testssl.sh", "testssl"], env: "TESTSSL_BIN", version_arg: "--version", scanner: Some("testssl"), implemented: true, hint: "" },
-    PluginDef { install: Install::Apt { pkg: "sslscan" }, id: "sslscan", name: "sslscan", group: Group::Optional, desc: "Quick TLS configuration audit (alternative to testssl.sh).",
+    PluginDef { install: Install::SourceTree { repo: "jtesta/ssh-audit", branch: "", latest_tag: true, expect: "ssh-audit" }, stage: 2, id: "ssh-audit", name: "ssh-audit", group: Group::Core,
+        desc: "SSH server audit: weak algorithms and known CVEs of the server software (needs Python 3).",
+        bins: &["ssh-audit.py", "ssh-audit"], env: "SSHAUDIT_BIN", version_arg: "-h", scanner: Some("ssh-audit"), implemented: true, hint: "" },
+    PluginDef { install: Install::Release { repo: "projectdiscovery/katana", prefix: "katana", ext: Ext::Zip, bin: "katana", os: ("linux", "macOS") }, stage: 3, id: "katana", name: "katana", group: Group::Core,
+        desc: "Crawls the web services found to discover pages and parameters; nuclei then fuzzes the parameterised URLs (DAST).",
+        bins: &["katana"], env: "KATANA_BIN", version_arg: "-version", scanner: Some("katana"), implemented: true, hint: "" },
+    PluginDef { install: Install::Apt { pkg: "sslscan" }, stage: 2, id: "sslscan", name: "sslscan", group: Group::Optional, desc: "Quick TLS configuration audit (alternative to testssl.sh).",
         bins: &["sslscan"], env: "SSLSCAN_BIN", version_arg: "--version", scanner: Some("sslscan"), implemented: true, hint: "sudo apt install sslscan" },
-    PluginDef { install: Install::Apt { pkg: "nmap" }, id: "nmap", name: "Nmap", group: Group::Optional, desc: "Classic port/service scanner (optional; RustScan is the default).",
+    PluginDef { install: Install::Apt { pkg: "nmap" }, stage: 0, id: "nmap", name: "Nmap", group: Group::Optional, desc: "Classic port/service scanner (optional; RustScan is the default).",
         bins: &["nmap"], env: "NMAP_BIN", version_arg: "--version", scanner: Some("nmap"), implemented: true, hint: "sudo apt install nmap" },
-    PluginDef { install: Install::None, id: "portscan", name: "Built-in port scan", group: Group::Builtin, desc: "Pure-Rust TCP connect scan with banner grabbing; needs no external tool.",
+    PluginDef { install: Install::None, stage: 0, id: "portscan", name: "Built-in port scan", group: Group::Builtin, desc: "Pure-Rust TCP connect scan with banner grabbing; needs no external tool.",
         bins: &[], env: "", version_arg: "", scanner: Some("portscan"), implemented: true, hint: "" },
 ];
 
-pub const DEFAULT_SCANNERS: &str = "rustscan,httpx,testssl,nuclei";
+pub const DEFAULT_SCANNERS: &str = "rustscan,httpx,testssl,ssh-audit,katana,nuclei";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -206,22 +215,27 @@ impl Registry {
             "httpx" => Box::new(Httpx { binary: path, ..Httpx::default() }),
             "sslscan" => Box::new(SslScan { binary: path }),
             "testssl" => Box::new(TestSsl { binary: path }),
+            "ssh-audit" => Box::new(SshAudit { binary: path }),
+            "katana" => Box::new(Katana { binary: path, ..Katana::default() }),
             _ => Box::new(Nuclei { binary: path, ..Nuclei::default() }),
         }
     }
 
     /// Scanners usable right now, in `SCANNERS` order, plus one note per wanted scanner that is not usable.
     pub fn build_scanners(&self) -> (Vec<Box<dyn Scanner>>, Vec<String>) {
-        let (mut out, mut notes) = (Vec::new(), Vec::new());
+        let mut out: Vec<(u8, Box<dyn Scanner>)> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
         for name in &self.wanted {
             let Some(d) = CATALOG.iter().find(|d| d.scanner == Some(name.as_str())) else { continue };
             match self.resolve(d) {
-                Resolved::Found { path, .. } => out.push(self.make(d, path)),
+                Resolved::Found { path, .. } => out.push((d.stage, self.make(d, path))),
                 Resolved::Wrong(p) => notes.push(format!("{name}: `{p}` is not the expected tool (install it from the Plugins page)")),
                 Resolved::Missing => notes.push(format!("{name}: not installed (Plugins page)")),
             }
         }
-        (out, notes)
+        // Stable sort: plugins of the same stage keep the order of `SCANNERS`.
+        out.sort_by_key(|(stage, _)| *stage);
+        (out.into_iter().map(|(_, sc)| sc).collect(), notes)
     }
 
     /// Async wrapper: resolving httpx runs a subprocess, so keep it off the async threads.
@@ -264,7 +278,11 @@ impl Registry {
                 let r = self.resolve(d);
                 let (state, path, source, version) = match &r {
                     Resolved::Found { path, source } => {
-                        let v = (*source != Source::Builtin).then(|| probe(path, d.version_arg)).flatten().and_then(|o| first_version(&o));
+                        let mut v = (*source != Source::Builtin && !d.version_arg.is_empty()).then(|| probe(path, d.version_arg)).flatten().and_then(|o| first_version(&o));
+                        if v.is_none() && *source == Source::Managed {
+                            // Tools without a version flag: the installer records the version it installed.
+                            v = std::fs::read_to_string(self.plugin_dir.join(d.id).join(".version")).ok().map(|t| t.trim().chars().take(24).collect());
+                        }
                         ("installed", Some(path.clone()), Some(*source), v)
                     }
                     Resolved::Wrong(p) => ("wrong", Some(p.clone()), None, None),

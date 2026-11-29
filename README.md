@@ -1,7 +1,7 @@
 # vuln-scanner
 
 A vulnerability scanner written in Rust. It is an **orchestrator**: it runs proven external tools
-(RustScan, httpx, testssl.sh, nuclei, Vuls), normalizes their output into one finding model, enriches CVEs with
+(RustScan, httpx, testssl.sh, ssh-audit, katana, nuclei, Vuls), normalizes their output into one finding model, enriches CVEs with
 NVD / EPSS / CISA KEV data, ranks findings by risk, and shows everything in a small web UI with
 exportable reports.
 
@@ -10,7 +10,8 @@ exportable reports.
 ## Features
 
 - **Basic scan** – a pipeline: open ports and services (RustScan + banner grabbing) → web services on any
-  port (httpx) → TLS audit (testssl.sh) → web and network checks (nuclei) on the ports found.
+  port (httpx) → TLS audit (testssl.sh) and SSH audit (ssh-audit) → web crawl (katana) → web and network
+  checks (nuclei), plus a DAST fuzzing pass over the crawled URLs that have parameters.
 - **Plugin manager** – a Plugins page that shows every external tool and installs, updates and removes
   them with one click, so the installer only has to build the portal.
 - **Deep scan** – logs in over SSH and matches installed OS packages against the Vuls vulnerability
@@ -31,7 +32,7 @@ exportable reports.
 
 ```
 crates/core/      domain model (Target, Scan, Finding, Severity), Scanner trait, scope checks, SSH credential type
-crates/scanners/  plugins: rustscan, portscan (pure Rust), nmap (optional), httpx, sslscan, testssl, nuclei, vuls
+crates/scanners/  plugins: rustscan, portscan (pure Rust), nmap (optional), httpx, sslscan, testssl, ssh-audit, katana, nuclei, vuls
 crates/enrich/    EPSS + CISA KEV + NVD CVSS lookups (only CVE ids leave the machine)
 crates/server/    axum web UI + JSON API, SQLite (sqlx), background worker
 crates/report/    HTML / JSON / CSV rendering
@@ -51,7 +52,7 @@ Linux or macOS (x86_64 / arm64). The installer needs `curl` and a C compiler (it
 ```
 
 Then open <http://127.0.0.1:8080>, go to **Plugins** and click **Install all missing Core plugins**
-(RustScan, httpx, nuclei, Vuls, testssl.sh). Scans use a newly installed tool immediately, no restart needed.
+(RustScan, httpx, nuclei, Vuls, testssl.sh, ssh-audit, katana). Scans use a newly installed tool immediately, no restart needed.
 
 Useful installer options:
 
@@ -88,9 +89,9 @@ All configuration is through environment variables.
 | `BIND` | `127.0.0.1:8080` | Listen address. Deep scan is only offered on a loopback address. |
 | `DATABASE_URL` | `sqlite://vuln-scanner.db` | SQLite database |
 | `SCOPE` | `127.0.0.0/8,::1` | Allowed targets: comma-separated IPs, CIDRs, hostnames, or `any` |
-| `SCANNERS` | `rustscan,httpx,testssl,nuclei` | Scanner plugins: `rustscan`, `portscan`, `nmap`, `httpx`, `sslscan`, `testssl`, `nuclei`. Port scanners run first, then httpx, the TLS audits, nuclei. Tools that are not installed are skipped with a warning. |
+| `SCANNERS` | `rustscan,httpx,testssl,ssh-audit,katana,nuclei` | Scanner plugins: `rustscan`, `portscan`, `nmap`, `httpx`, `sslscan`, `testssl`, `ssh-audit`, `katana`, `nuclei`. They run in stages (port scanners, httpx, TLS/SSH audits, katana, nuclei) whatever the order here. Tools that are not installed are skipped with a warning. |
 | `PORTS` | all 65535 (rustscan) | Port list/ranges, e.g. `22,80,8000-8100` |
-| `RUSTSCAN_BIN`, `HTTPX_BIN`, `NUCLEI_BIN`, `TESTSSL_BIN`, `SSLSCAN_BIN`, `NMAP_BIN` | – | Use your own binary instead of the one found in the plugin dir / `PATH` |
+| `RUSTSCAN_BIN`, `HTTPX_BIN`, `NUCLEI_BIN`, `TESTSSL_BIN`, `SSHAUDIT_BIN`, `KATANA_BIN`, `SSLSCAN_BIN`, `NMAP_BIN` | – | Use your own binary instead of the one found in the plugin dir / `PATH` |
 | `PLUGIN_DIR` | `~/.local/share/vuln-scanner/plugins` | Where the Plugins page installs tools |
 | `GITHUB_TOKEN` | – | Optional; avoids GitHub's 60 requests/hour limit when installing plugins |
 | `NMAP_SCRIPTS` | – | Extra nmap scripts, e.g. `vulners` (**sends banners to vulners.com**, opt-in) |
@@ -109,6 +110,10 @@ Scanner notes:
 - `httpx` (ProjectDiscovery) finds web services on any port; its results are what nuclei and the TLS audits aim at.
   Note: many distros ship an unrelated Python `httpx`; the portal detects and ignores it.
 - `testssl` (testssl.sh) audits TLS in depth; `sslscan` is a quicker optional alternative.
+- `ssh-audit` audits every SSH port found: weak algorithms and known CVEs of the server software. Needs Python 3.
+- `katana` crawls each web service found (GET only, same host only, depth 2, 60 s per site, static files skipped).
+  It reports one Info finding per site and hands the URLs that have query parameters to nuclei, which fuzzes
+  them with its DAST templates (at most 40 URLs). To turn it off, drop it from `SCANNERS`.
 
 ### Plugins page
 
