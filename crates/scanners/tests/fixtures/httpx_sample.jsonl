@@ -1,0 +1,4 @@
+{"timestamp":"2026-11-29T10:00:00Z","port":"8080","url":"http://10.0.0.5:8080","input":"10.0.0.5:8080","title":"Index of /","scheme":"http","webserver":"Apache/2.4.49 (Unix)","content_type":"text/html","method":"GET","host":"10.0.0.5","path":"/","status_code":200,"tech":["Apache HTTP Server:2.4.49"],"failed":false}
+{"timestamp":"2026-11-29T10:00:01Z","port":"9443","url":"https://10.0.0.5:9443","input":"10.0.0.5:9443","title":"Admin","scheme":"https","webserver":"nginx","method":"GET","host":"10.0.0.5","status_code":401,"tech":["Nginx"],"failed":false}
+{"timestamp":"2026-11-29T10:00:02Z","port":"9999","url":"http://10.0.0.5:9999","input":"10.0.0.5:9999","scheme":"http","host":"10.0.0.5","failed":true}
+not json

@@ -1,5 +1,6 @@
 //! nuclei plugin: runs `nuclei -jsonl` and converts each match into a [`Finding`].
 
+use crate::common::probe_host;
 use crate::exec::run_capture;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -19,7 +20,7 @@ impl Default for Nuclei {
 }
 
 impl Nuclei {
-    pub fn build_args(&self, target: &Target) -> Vec<String> {
+    pub fn build_args(&self, target: &Target, endpoints: &[String]) -> Vec<String> {
         let mut a: Vec<String> = [
             "-jsonl",
             "-silent",
@@ -37,6 +38,10 @@ impl Nuclei {
         // Target is the value of `-u`, so it can never be parsed as another flag.
         a.push("-u".into());
         a.push(target.as_arg());
+        for e in endpoints {
+            a.push("-u".into());
+            a.push(e.clone());
+        }
         a
     }
 }
@@ -48,9 +53,43 @@ impl Scanner for Nuclei {
     }
 
     async fn run(&self, target: &Target, opts: &ScanOptions) -> Result<Vec<Finding>> {
-        let out = run_capture(&self.binary, &self.build_args(target), opts.timeout_secs).await?;
+        let extra = web_endpoints(target, &opts.found);
+        if !extra.is_empty() {
+            opts.log(&format!("nuclei: also probing {} web port(s): {}", extra.len(), extra.join(", ")));
+        }
+        let out = run_capture(&self.binary, &self.build_args(target, &extra), opts.timeout_secs).await?;
         Ok(parse_jsonl(&out))
     }
+}
+
+/// Max extra endpoints handed to nuclei in one run.
+const MAX_ENDPOINTS: usize = 256;
+
+/// Build `scheme://host:port` URLs for the web services among `findings` (open ports whose service is
+/// `http`/`https`). Default ports (80 for http, 443 for https) are skipped because nuclei already probes
+/// them from the plain target. For a hostname target the name is kept as the host (virtual hosting, TLS SNI).
+pub fn web_endpoints(target: &Target, findings: &[Finding]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in findings {
+        let (Some(port), Some(svc)) = (f.port, f.service.as_deref()) else { continue };
+        let scheme = match svc {
+            "http" => "http",
+            "https" => "https",
+            _ => continue,
+        };
+        if f.protocol.as_deref().is_some_and(|p| p != "tcp") || matches!((scheme, port), ("http", 80) | ("https", 443)) {
+            continue;
+        }
+        let Some(host) = probe_host(target, f) else { continue };
+        let url = format!("{scheme}://{host}:{port}");
+        if !out.contains(&url) {
+            out.push(url);
+        }
+        if out.len() >= MAX_ENDPOINTS {
+            break;
+        }
+    }
+    out
 }
 
 fn severity_of(s: &str) -> Severity {
@@ -210,10 +249,57 @@ mod tests {
     #[test]
     fn target_is_value_of_u_flag() {
         let n = Nuclei::default();
-        let args = n.build_args(&Target::parse("10.0.0.5").unwrap());
+        let args = n.build_args(&Target::parse("10.0.0.5").unwrap(), &[]);
         let i = args.iter().position(|a| a == "-u").unwrap();
         assert_eq!(args[i + 1], "10.0.0.5");
         assert!(args.contains(&"-ni".to_string()));
+    }
+
+    #[test]
+    fn endpoints_become_extra_u_flags() {
+        let n = Nuclei::default();
+        let args = n.build_args(&Target::parse("10.0.0.5").unwrap(), &["http://10.0.0.5:8080".into()]);
+        let us: Vec<&String> = args.iter().enumerate().filter(|(_, a)| *a == "-u").map(|(i, _)| &args[i + 1]).collect();
+        assert_eq!(us, ["10.0.0.5", "http://10.0.0.5:8080"]);
+    }
+
+    fn open_port(host: &str, port: u16, svc: Option<&str>) -> Finding {
+        Finding {
+            fingerprint: String::new(),
+            host: host.into(),
+            port: Some(port),
+            protocol: Some("tcp".into()),
+            service: svc.map(String::from),
+            title: String::new(),
+            severity: Severity::Info,
+            cve: vec![],
+            cvss: None,
+            epss: None,
+            kev: false,
+            priority: 0.0,
+            evidence: String::new(),
+            tool: "rustscan".into(),
+            fix_available: None,
+            vendor_priority: None,
+        }
+    }
+
+    #[test]
+    fn web_endpoints_picks_http_ports_only() {
+        let f = [
+            open_port("10.0.0.5", 80, Some("http")),     // default port: covered by the plain target
+            open_port("10.0.0.5", 8080, Some("http")),
+            open_port("10.0.0.5", 8443, Some("https")),
+            open_port("10.0.0.5", 8080, Some("http")),   // duplicate
+            open_port("10.0.0.5", 22, Some("ssh")),
+            open_port("10.0.0.5", 9999, None),
+            open_port("::1", 3000, Some("http")),
+        ];
+        let t = Target::parse("10.0.0.5").unwrap();
+        assert_eq!(web_endpoints(&t, &f), ["http://10.0.0.5:8080", "https://10.0.0.5:8443", "http://[::1]:3000"]);
+        // Hostname target keeps the name instead of the resolved IP.
+        let t = Target::parse("example.com").unwrap();
+        assert_eq!(web_endpoints(&t, &f[1..2]), ["http://example.com:8080"]);
     }
 
     #[test]

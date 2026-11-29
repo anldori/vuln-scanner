@@ -1,12 +1,14 @@
 use crate::creds::CredStore;
 use crate::db;
+use crate::plugins::Registry;
+use std::sync::Arc;
 use anyhow::{bail, Result};
 use sqlx::SqlitePool;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use vs_core::{CveInfo, Finding, Progress, Scan, ScanOptions, Scanner, Scope, Target};
-use vs_scanners::{with_ticker, Vuls};
+use vs_scanners::with_ticker;
 use vs_enrich::Enricher;
 
 /// Progress log of one scan: lines are queued here and written to `scan_events` by a task.
@@ -34,11 +36,10 @@ impl Events {
 pub struct Worker {
     pub pool: SqlitePool,
     pub scope: Scope,
-    pub scanners: Vec<Box<dyn Scanner>>,
+    /// Scanners are built from this for every scan, so newly installed plugins are used without a restart.
+    pub registry: Arc<Registry>,
     /// `None` disables enrichment (offline / air-gapped use).
     pub enricher: Option<Enricher>,
-    /// Authenticated scanner, used only for deep scans.
-    pub vuls: Option<Vuls>,
     pub creds: CredStore,
 }
 
@@ -125,9 +126,9 @@ impl Worker {
         if scan.deep {
             // Authenticated scan goes first so a bad login shows up within seconds. Credentials are consumed
             // here and dropped (zeroized) right after.
-            let res = match (&self.vuls, ssh) {
+            let res = match (self.registry.vuls(), ssh) {
                 (None, _) => {
-                    let m = "Vuls is not available on this server";
+                    let m = "Vuls is not available on this server (install it from the Plugins page)";
                     ev.send("error", Some("connect"), m);
                     Err(anyhow::anyhow!(m))
                 }
@@ -156,12 +157,28 @@ impl Worker {
             }
         }
         ev.phase("scan", "Network scan: starting scanners");
-        for sc in &self.scanners {
+        let (scanners, unavailable) = self.registry.scanners().await;
+        for n in unavailable {
+            ev.warn(n.clone());
+            errors.push(n);
+        }
+        // Plugins that aim at ports found earlier run after the port scanners: httpx, then the TLS audits (sslscan/testssl), then nuclei.
+        // The sort is stable, so everything else keeps its configured order.
+        let mut order: Vec<&Box<dyn Scanner>> = scanners.iter().collect();
+        order.sort_by_key(|s| match s.name() {
+            "httpx" => 1,
+            "sslscan" | "testssl" => 2,
+            "nuclei" => 3,
+            _ => 0,
+        });
+        for sc in order {
             let name = sc.name();
+            // Hand over what was found so far (open ports, web services).
+            let sc_opts = ScanOptions { found: findings.clone(), ..opts.clone() };
             ev.phase("scan", format!("{name}: started"));
             let t0 = std::time::Instant::now();
             // Heartbeat so a long scanner never looks stuck.
-            let res = with_ticker(Duration::from_secs(20), sc.run(&target, &opts), |el| {
+            let res = with_ticker(Duration::from_secs(20), sc.run(&target, &sc_opts), |el| {
                 ev.phase("scan", format!("{name}: still running ({}s)", el.as_secs()))
             })
             .await;

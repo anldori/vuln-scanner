@@ -28,7 +28,7 @@ exportable reports.
 
 ```
 crates/core/      domain model (Target, Scan, Finding, Severity), Scanner trait, scope checks, SSH credential type
-crates/scanners/  plugins: rustscan, portscan (pure Rust), nmap (optional), nuclei, vuls
+crates/scanners/  plugins: rustscan, portscan (pure Rust), nmap (optional), httpx, sslscan, testssl, nuclei, vuls
 crates/enrich/    EPSS + CISA KEV + NVD CVSS lookups (only CVE ids leave the machine)
 crates/server/    axum web UI + JSON API, SQLite (sqlx), background worker
 crates/report/    HTML / JSON / CSV rendering
@@ -41,26 +41,25 @@ migrations/       SQLite schema (applied at startup)
 
 ## Quick start
 
-Linux or macOS (x86_64 / arm64). The installer needs `curl`, a C compiler and `unzip` or `python3`.
+Linux or macOS (x86_64 / arm64). The installer needs `curl` and a C compiler (it installs them if missing).
 
 ```bash
-./install.sh            # installs Rust, RustScan, Vuls, nuclei (+ templates), builds, starts the portal
+./install.sh            # installs Rust if needed, builds and starts the portal
 ```
 
-Then open <http://127.0.0.1:8080>.
+Then open <http://127.0.0.1:8080>, go to **Plugins** and click **Install all missing Core plugins**
+(RustScan, httpx, nuclei, Vuls, testssl.sh). Scans use a newly installed tool immediately, no restart needed.
 
 Useful installer options:
 
 | Option | Meaning |
 |---|---|
 | `--scope VALUE` | Scope for the server (default: `any`, see [Security](#security-model)) |
-| `--no-run` | Install only, do not start the portal |
-| `--no-vuls` | Skip Vuls (deep scan) |
-| `--no-rustscan`, `--no-nuclei`, `--no-rust` | Skip those components |
-| `--with-nmap` | Also install nmap (optional scanner) |
+| `--no-run` | Build only, do not start the portal |
+| `--no-rust` | Do not install the Rust toolchain |
 | `--check`, `--dry-run` | Show what is installed / what would be done |
 
-Manual run (after installing the tools yourself):
+Manual run:
 
 ```bash
 cargo run --release -p vs-server
@@ -86,9 +85,11 @@ All configuration is through environment variables.
 | `BIND` | `127.0.0.1:8080` | Listen address. Deep scan is only offered on a loopback address. |
 | `DATABASE_URL` | `sqlite://vuln-scanner.db` | SQLite database |
 | `SCOPE` | `127.0.0.0/8,::1` | Allowed targets: comma-separated IPs, CIDRs, hostnames, or `any` |
-| `SCANNERS` | `rustscan,nuclei` | Scanner plugins, in order: `rustscan`, `portscan`, `nmap`, `nuclei` |
+| `SCANNERS` | `rustscan,httpx,testssl,nuclei` | Scanner plugins: `rustscan`, `portscan`, `nmap`, `httpx`, `sslscan`, `testssl`, `nuclei`. Port scanners run first, then httpx, the TLS audits, nuclei. Tools that are not installed are skipped with a warning. |
 | `PORTS` | all 65535 (rustscan) | Port list/ranges, e.g. `22,80,8000-8100` |
-| `RUSTSCAN_BIN`, `NUCLEI_BIN`, `NMAP_BIN` | binary names | Paths to the tools |
+| `RUSTSCAN_BIN`, `HTTPX_BIN`, `NUCLEI_BIN`, `TESTSSL_BIN`, `SSLSCAN_BIN`, `NMAP_BIN` | – | Use your own binary instead of the one found in the plugin dir / `PATH` |
+| `PLUGIN_DIR` | `~/.local/share/vuln-scanner/plugins` | Where the Plugins page installs tools |
+| `GITHUB_TOKEN` | – | Optional; avoids GitHub's 60 requests/hour limit when installing plugins |
 | `NMAP_SCRIPTS` | – | Extra nmap scripts, e.g. `vulners` (**sends banners to vulners.com**, opt-in) |
 | `VULS_BIN` | `vuls` | Path to Vuls |
 | `VULS_DB` | `~/.local/share/vuln-scanner/vuls.db` | Vuls vulnerability database (~15 GB) |
@@ -102,6 +103,17 @@ Scanner notes:
   for service and version.
 - `portscan` is a pure-Rust TCP connect scanner (about 130 common ports) that needs no external tool.
 - `nmap` is optional and kept for `-sV` and NSE scripts.
+- `httpx` (ProjectDiscovery) finds web services on any port; its results are what nuclei and the TLS audits aim at.
+  Note: many distros ship an unrelated Python `httpx`; the portal detects and ignores it.
+- `testssl` (testssl.sh) audits TLS in depth; `sslscan` is a quicker optional alternative.
+
+### Plugins page
+
+`/plugins` lists every external tool with its state, version and path, and can **install, update and remove**
+them. Tools are downloaded from GitHub into `PLUGIN_DIR` (sha256-verified where the project publishes
+checksums; testssl.sh publishes none), `RustScan` is built with `cargo install`, and `sslscan`/`nmap` use
+`apt-get` through sudo (type your sudo password next to the button; it stays in memory only). Installing is only
+enabled when the portal listens on a loopback address and you open it as `localhost` / `127.0.0.1`.
 
 ## Security model
 

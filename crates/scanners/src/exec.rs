@@ -22,7 +22,7 @@ pub async fn run_capture_env(binary: &str, args: &[String], timeout_secs: u64, e
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .with_context(|| format!("failed to start `{binary}` (is it installed? run ./install.sh)"))?;
+        .with_context(|| format!("failed to start `{binary}` (is it installed? use the portal's Plugins page)"))?;
 
     let mut stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     let mut stderr = child.stderr.take().ok_or_else(|| anyhow!("no stderr"))?;

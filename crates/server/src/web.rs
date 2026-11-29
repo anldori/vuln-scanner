@@ -1,6 +1,9 @@
 use crate::creds::CredStore;
 use crate::db;
+use crate::installer::{self, Installer, StartError};
 use crate::newscan;
+use crate::plugins::{self, Registry};
+use std::sync::Arc;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -16,8 +19,8 @@ pub struct AppState {
     pub pool: SqlitePool,
     pub scope: Scope,
     pub creds: CredStore,
-    /// `Some(reason)` when deep scans are unavailable.
-    pub deep_off: Option<String>,
+    pub registry: Arc<Registry>,
+    pub installer: Arc<Installer>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -25,6 +28,11 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(index))
         .route("/scans", post(create_scan))
         .route("/scans/new", get(new_scan_page))
+        .route("/plugins", get(plugins_page))
+        .route("/api/plugins", get(api_plugins))
+        .route("/api/plugins/jobs/{id}", get(api_job))
+        .route("/plugins/install", post(plugins_install))
+        .route("/plugins/{id}/remove", post(plugins_remove))
         .route("/scans/{id}", get(scan_page))
         .route("/scans/{id}/report/{fmt}", get(report))
         .route("/api/scans", get(api_list))
@@ -66,9 +74,10 @@ fn page_with_head(title: &str, head: &str, body: &str) -> String {
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>{} · Vuln Scanner</title>{head}<style>{STYLE}</style></head><body>\
+         <title>{} · Vuln Scanner</title>{head}<style>{STYLE}.nav{{display:flex;gap:1rem;margin-left:1rem}}.nav a{{color:var(--muted);font-weight:600;font-size:.9rem}}.nav a:hover{{color:var(--fg);text-decoration:none}}</style></head><body>\
          <header class=\"top\"><div class=\"in\"><a class=\"brand\" href=\"/\"><span class=\"logo\"></span>Vuln Scanner</a>\
-         <span class=\"muted\">portscan · nuclei · EPSS · KEV</span></div></header>\
+         <nav class=\"nav\"><a href=\"/\">Scans</a><a href=\"/plugins\">Plugins</a></nav>\
+         <span class=\"grow\"></span><span class=\"muted\">EPSS · KEV</span></div></header>\
          <main class=\"wrap\">{body}</main></body></html>",
         esc(title)
     )
@@ -176,14 +185,130 @@ fn check_origin(headers: &HeaderMap) -> Result<(), AppError> {
     }
 }
 
+async fn plugins_page(State(st): State<AppState>) -> Result<Html<String>, AppError> {
+    let reg = st.registry.clone();
+    let items = tokio::task::spawn_blocking(move || reg.status()).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let off = install_off(&st);
+    let running = st.installer.running_job();
+    Ok(Html(page("Plugins", &plugins::page_html(&items, off.as_deref(), running.as_deref()))))
+}
+
+fn install_off(st: &AppState) -> Option<String> {
+    (!st.registry.loopback).then(|| "it downloads and runs software and the UI has no login yet, so it only works when BIND is a loopback address.".to_string())
+}
+
+/// The Host header must be a loopback name: a DNS-rebinding page would otherwise pass the Origin check.
+fn check_local_host(headers: &HeaderMap) -> Result<(), String> {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let name = if let Some(rest) = host.strip_prefix('[') { rest.split(']').next().unwrap_or("") } else { host.split(':').next().unwrap_or("") };
+    if matches!(name, "localhost" | "127.0.0.1" | "::1") {
+        Ok(())
+    } else {
+        Err("open the UI through localhost / 127.0.0.1 to manage plugins".into())
+    }
+}
+
+fn json_err(code: StatusCode, msg: impl Into<String>) -> Response {
+    (code, Json(serde_json::json!({ "error": msg.into() }))).into_response()
+}
+
+/// Common checks of the endpoints that install or remove software.
+fn guard_plugin_change(st: &AppState, headers: &HeaderMap) -> Result<(), Box<Response>> {
+    if let Some(why) = install_off(st) {
+        return Err(Box::new(json_err(StatusCode::FORBIDDEN, format!("disabled: {why}"))));
+    }
+    check_origin(headers).map_err(|_| Box::new(json_err(StatusCode::FORBIDDEN, "cross-origin request rejected")))?;
+    check_local_host(headers).map_err(|m| Box::new(json_err(StatusCode::FORBIDDEN, m)))
+}
+
+#[derive(Deserialize)]
+struct InstallForm {
+    /// Comma-separated plugin ids, or `core` for every missing Core plugin.
+    ids: String,
+    #[serde(default)]
+    sudo_password: String,
+}
+
+async fn plugins_install(State(st): State<AppState>, headers: HeaderMap, Form(f): Form<InstallForm>) -> Response {
+    if let Err(r) = guard_plugin_change(&st, &headers) {
+        return *r;
+    }
+    let mut defs: Vec<&'static plugins::PluginDef> = Vec::new();
+    if f.ids.trim() == "core" {
+        let reg = st.registry.clone();
+        let missing = tokio::task::spawn_blocking(move || {
+            plugins::CATALOG
+                .iter()
+                .filter(|d| d.group == plugins::Group::Core && d.install != plugins::Install::None)
+                .filter(|d| !matches!(reg.resolve(d), plugins::Resolved::Found { .. }))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        defs.extend(missing);
+    } else {
+        for id in f.ids.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            match installer::installable(id) {
+                Some(d) if !defs.iter().any(|x| x.id == d.id) => defs.push(d),
+                Some(_) => {}
+                None => return json_err(StatusCode::BAD_REQUEST, "unknown plugin"),
+            }
+        }
+    }
+    if defs.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "nothing to install");
+    }
+    if defs.len() > 8 {
+        return json_err(StatusCode::BAD_REQUEST, "too many plugins");
+    }
+    let pw = (!f.sudo_password.is_empty()).then(|| zeroize::Zeroizing::new(f.sudo_password));
+    let names: Vec<&str> = defs.iter().map(|d| d.id).collect();
+    db::audit(&st.pool, "plugin_install_start", &format!("{} sudo_password={}", names.join(","), pw.is_some())).await;
+    match st.installer.start(defs, pw) {
+        Ok(job) => Json(serde_json::json!({ "job": job })).into_response(),
+        Err(StartError::Busy) => json_err(StatusCode::CONFLICT, "another install is already running"),
+    }
+}
+
+async fn plugins_remove(State(st): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Err(r) = guard_plugin_change(&st, &headers) {
+        return *r;
+    }
+    let Some(d) = installer::installable(&id) else { return json_err(StatusCode::BAD_REQUEST, "unknown plugin") };
+    match st.installer.remove(d) {
+        Ok(()) => {
+            db::audit(&st.pool, "plugin_remove", d.id).await;
+            Json(serde_json::json!({ "ok": true })).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct JobQuery {
+    after: Option<usize>,
+}
+
+async fn api_job(State(st): State<AppState>, Path(id): Path<String>, Query(q): Query<JobQuery>) -> Response {
+    match st.installer.job(&id, q.after.unwrap_or(0)) {
+        Some(j) => Json(j).into_response(),
+        None => json_err(StatusCode::NOT_FOUND, "no such job"),
+    }
+}
+
+async fn api_plugins(State(st): State<AppState>) -> Result<Json<Vec<plugins::PluginView>>, AppError> {
+    let reg = st.registry.clone();
+    Ok(Json(tokio::task::spawn_blocking(move || reg.status()).await.map_err(|e| anyhow::anyhow!("{e}"))?))
+}
+
 async fn new_scan_page(State(st): State<AppState>) -> Html<String> {
     let v = newscan::FormValues { ssh_auth: "key".into(), ..Default::default() };
-    Html(page("New scan", &newscan::form_html(&v, &st.deep_off, &st.scope.describe(), None)))
+    Html(page("New scan", &newscan::form_html(&v, &st.registry.deep_off(), &st.scope.describe(), None)))
 }
 
 /// Validation failure: show the form again with what was typed (never the secrets).
 fn form_error(st: &AppState, v: newscan::FormValues, msg: impl AsRef<str>) -> Response {
-    let body = newscan::form_html(&v, &st.deep_off, &st.scope.describe(), Some(msg.as_ref()));
+    let body = newscan::form_html(&v, &st.registry.deep_off(), &st.scope.describe(), Some(msg.as_ref()));
     (StatusCode::BAD_REQUEST, Html(page("New scan", &body))).into_response()
 }
 
@@ -244,7 +369,7 @@ async fn create_scan(State(st): State<AppState>, headers: HeaderMap, Form(f): Fo
 
     // ---- deep scan login ----
     let creds = if deep {
-        if let Some(reason) = &st.deep_off {
+        if let Some(reason) = &st.registry.deep_off() {
             return Ok(form_error(&st, vals, reason));
         }
         let port = match f.ssh_port.trim() {

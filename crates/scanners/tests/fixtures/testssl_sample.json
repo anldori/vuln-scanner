@@ -1,0 +1,543 @@
+[
+         {
+              "id"           : "engine_problem",
+              "ip"           : "/",
+              "port"         : "443",
+              "severity"     : "WARN",
+              "finding"      : "No engine or GOST support via engine with your ./bin/openssl.Linux.x86_64"
+          }
+,         {
+              "id"           : "service",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "HTTP"
+          }
+,         {
+              "id"           : "pre_128cipher",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "No 128 cipher limit bug"
+          }
+,         {
+              "id"           : "SSLv2",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "finding"      : "not offered"
+          }
+,         {
+              "id"           : "SSLv3",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "finding"      : "not offered"
+          }
+,         {
+              "id"           : "TLS1",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "not offered"
+          }
+,         {
+              "id"           : "TLS1_1",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "not offered"
+          }
+,         {
+              "id"           : "TLS1_2",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "finding"      : "offered"
+          }
+,         {
+              "id"           : "TLS1_3",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "finding"      : "offered with final"
+          }
+,         {
+              "id"           : "NPN",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "not offered"
+          }
+,         {
+              "id"           : "ALPN",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "not offered"
+          }
+,         {
+              "id"           : "TLS_extensions",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "'max fragment length/#1' 'supported_groups/#10' 'EC point formats/#11' 'encrypt-then-mac/#22' 'extended master secret/#23' 'session ticket/#35' 'supported versions/#43' 'key share/#51' 'renegotiation info/#65281'"
+          }
+,         {
+              "id"           : "TLS_session_ticket",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "valid for 7200 seconds only (<daily)"
+          }
+,         {
+              "id"           : "SSL_sessionID_support",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "yes"
+          }
+,         {
+              "id"           : "sessionresumption_ticket",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "supported"
+          }
+,         {
+              "id"           : "sessionresumption_ID",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "supported"
+          }
+,         {
+              "id"           : "TLS_timestamp",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "random"
+          }
+,         {
+              "id"           : "certificate_compression",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "none"
+          }
+,         {
+              "id"           : "clientAuth",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "none"
+          }
+,         {
+              "id"           : "cert_numbers",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "1"
+          }
+,         {
+              "id"           : "cert_signatureAlgorithm",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "finding"      : "SHA256 with RSA"
+          }
+,         {
+              "id"           : "cert_keySize",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "RSA 2048 bits (exponent is 65537)"
+          }
+,         {
+              "id"           : "cert_keyUsage",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "No server key usage information"
+          }
+,         {
+              "id"           : "cert_extKeyUsage",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "No server extended key usage information"
+          }
+,         {
+              "id"           : "cert_serialNumber",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "2FCC2B5861D5C85CDE7C290B6528B71A0BDCDDBF"
+          }
+,         {
+              "id"           : "cert_serialNumberLen",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "20"
+          }
+,         {
+              "id"           : "cert_fingerprintSHA1",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "FA535624706511657FF3A9DCE6887940F0579F4E"
+          }
+,         {
+              "id"           : "cert_fingerprintSHA256",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "81744EE8B54F123AA3731D4267D7AF2892BA5ACCB5AE0C25DFAE422E7F00B950"
+          }
+,         {
+              "id"           : "cert",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "-----BEGIN CERTIFICATE-----\nMIIDCTCCAfGgAwIBAgIUL8wrWGHVyFzefCkLZSi3Ggvc3b8wDQYJKoZIhvcNAQELBQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTEyOTA2MTMzNVoXDTI2MTIyOTA2MTMzNVowFDESMBAGA1UEAwwJbG9jYWxob3N0MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzuMcNGYiVe3Obbm+P763YFzP+dp/tyhtczoGctTxK7hspnrG1NA0Libr3Wr3XGoqCXbhtbkQd5h2KDFbyLeqpKlsFwLhTKZ29rclWC+F/fa5SPSVt4N3O60Sznrcgt+ci1LlBCiKINNvNmoWacviRRf2vpIMKs6ZsIPlH4h2xGG1R1EJlWdbsg49KE/ThVw5S/wgIxeJEdkTauzpTvnEoknachZfCWSkvLDKHxgdK2FtnpwoE6qX0ZiepKR2WekxWM8tLvCLfSnYEwAf6f82nM8O/erhkGn3Fpf09RUO0Q1Yw2o2a2WzGMXUqq/luryonLQRcEchLWuo/VfITbqM+QIDAQABo1MwUTAdBgNVHQ4EFgQUopZ2QdlDaNNqMTB5sDyBi5+bMHswHwYDVR0jBBgwFoAUopZ2QdlDaNNqMTB5sDyBi5+bMHswDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAi4GqB8O15oBoUR0ZW3OKr9MO+y7pJoNlbtrvUGBPF3KyScZAi4YYH/SRSlrArF38KWlY90poSBjjf4dHCSzfAr4v89+7SE04JV+wFP7ccQgoAhfyTiYKKdFeCXOVrGhxYYjx7pEiPwLlndTCriowbHg9PKhJlgcDSz7y9Mo5C7TtprjNBN/tNazTT1Ji+9nCU5No/lTuw+po6H1WvcA88gPRkXAODm61xAhx80h+PdbpObeMaWl+QJgDm4diyFRthcJU9zS6r25yY3Sa4dEIJhv2zukw7FAcx18xxhkC7HNWjuCQRz8f1pPTSWwotNgN61aAZuzMVkHE/9TfXrL/PA==\n-----END CERTIFICATE-----"
+          }
+,         {
+              "id"           : "cert_commonName",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "finding"      : "localhost"
+          }
+,         {
+              "id"           : "cert_commonName_wo_SNI",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "localhost"
+          }
+,         {
+              "id"           : "cert_subjectAltName",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "HIGH",
+              "finding"      : "No SAN, browsers are complaining"
+          }
+,         {
+              "id"           : "cert_trust",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "HIGH",
+              "finding"      : "via CN only (same w/o SNI)"
+          }
+,         {
+              "id"           : "cert_chain_of_trust",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "CRITICAL",
+              "finding"      : "failed (self signed)."
+          }
+,         {
+              "id"           : "cert_certificatePolicies_EV",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "no"
+          }
+,         {
+              "id"           : "cert_expirationStatus",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "HIGH",
+              "finding"      : "expires < 30 days (29)"
+          }
+,         {
+              "id"           : "cert_notBefore",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "2026-11-29 06:13"
+          }
+,         {
+              "id"           : "cert_notAfter",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "HIGH",
+              "finding"      : "2026-12-29 06:13"
+          }
+,         {
+              "id"           : "cert_extlifeSpan",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "finding"      : "certificate has no extended life time according to browser forum"
+          }
+,         {
+              "id"           : "cert_eTLS",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "not present"
+          }
+,         {
+              "id"           : "cert_crlDistributionPoints",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "--"
+          }
+,         {
+              "id"           : "cert_ocspURL",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "--"
+          }
+,         {
+              "id"           : "cert_revocation",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "HIGH",
+              "finding"      : "Neither CRL nor OCSP URI provided"
+          }
+,         {
+              "id"           : "OCSP_stapling",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "not offered"
+          }
+,         {
+              "id"           : "cert_mustStapleExtension",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "--"
+          }
+,         {
+              "id"           : "DNS_CAArecord",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "LOW",
+              "finding"      : "--"
+          }
+,         {
+              "id"           : "certificate_transparency",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "--"
+          }
+,         {
+              "id"           : "certs_countServer",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "1"
+          }
+,         {
+              "id"           : "certs_list_ordering_problem",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "no"
+          }
+,         {
+              "id"           : "cert_caIssuers",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "localhost"
+          }
+,         {
+              "id"           : "intermediate_cert_badOCSP",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "finding"      : "intermediate certificate(s) is/are ok"
+          }
+,         {
+              "id"           : "heartbleed",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2014-0160",
+              "cwe"          : "CWE-119",
+              "finding"      : "not vulnerable, no heartbeat extension"
+          }
+,         {
+              "id"           : "CCS",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2014-0224",
+              "cwe"          : "CWE-310",
+              "finding"      : "not vulnerable"
+          }
+,         {
+              "id"           : "ticketbleed",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2016-9244",
+              "cwe"          : "CWE-200",
+              "finding"      : "not vulnerable"
+          }
+,         {
+              "id"           : "ROBOT",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2017-17382 CVE-2017-17427 CVE-2017-17428 CVE-2017-13098 CVE-2017-1000385 CVE-2017-13099 CVE-2016-6883 CVE-2012-5081 CVE-2017-6168",
+              "cwe"          : "CWE-203",
+              "finding"      : "not vulnerable"
+          }
+,         {
+              "id"           : "secure_renego",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cwe"          : "CWE-310",
+              "finding"      : "supported"
+          }
+,         {
+              "id"           : "secure_client_renego",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2011-1473",
+              "cwe"          : "CWE-310",
+              "finding"      : "not vulnerable"
+          }
+,         {
+              "id"           : "CRIME_TLS",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2012-4929",
+              "cwe"          : "CWE-310",
+              "finding"      : "not vulnerable"
+          }
+,         {
+              "id"           : "BREACH",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2013-3587",
+              "cwe"          : "CWE-310",
+              "finding"      : "not vulnerable, no gzip/deflate/compress/br HTTP compression  - only supplied '/' tested"
+          }
+,         {
+              "id"           : "POODLE_SSL",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2014-3566",
+              "cwe"          : "CWE-310",
+              "finding"      : "not vulnerable, no SSLv3"
+          }
+,         {
+              "id"           : "fallback_SCSV",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "finding"      : "no protocol below TLS 1.2 offered"
+          }
+,         {
+              "id"           : "SWEET32",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2016-2183 CVE-2016-6329",
+              "cwe"          : "CWE-327",
+              "finding"      : "not vulnerable"
+          }
+,         {
+              "id"           : "FREAK",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2015-0204",
+              "cwe"          : "CWE-310",
+              "finding"      : "not vulnerable"
+          }
+,         {
+              "id"           : "DROWN",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2016-0800 CVE-2016-0703",
+              "cwe"          : "CWE-310",
+              "finding"      : "not vulnerable on this host and port"
+          }
+,         {
+              "id"           : "DROWN_hint",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "cve"          : "CVE-2016-0800 CVE-2016-0703",
+              "cwe"          : "CWE-310",
+              "finding"      : "Make sure you don't use this certificate elsewhere with SSLv2 enabled services, see https://search.censys.io/search?resource=hosts&virtual_hosts=INCLUDE&q=81744EE8B54F123AA3731D4267D7AF2892BA5ACCB5AE0C25DFAE422E7F00B950"
+          }
+,         {
+              "id"           : "LOGJAM-common_primes",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "cve"          : "CVE-2015-4000",
+              "cwe"          : "CWE-310",
+              "finding"      : "RFC3526/Oakley Group 14"
+          }
+,         {
+              "id"           : "LOGJAM",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2015-4000",
+              "cwe"          : "CWE-310",
+              "finding"      : "not vulnerable, no DH EXPORT ciphers,"
+          }
+,         {
+              "id"           : "BEAST",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2011-3389",
+              "cwe"          : "CWE-20",
+              "finding"      : "not vulnerable, no SSL3 or TLS1"
+          }
+,         {
+              "id"           : "LUCKY13",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "LOW",
+              "cve"          : "CVE-2013-0169",
+              "cwe"          : "CWE-310",
+              "finding"      : "potentially vulnerable, uses obsolete TLS CBC ciphers"
+          }
+,         {
+              "id"           : "winshock",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2014-6321",
+              "cwe"          : "CWE-94",
+              "finding"      : "not vulnerable"
+          }
+,         {
+              "id"           : "RC4",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "OK",
+              "cve"          : "CVE-2013-2566 CVE-2015-2808",
+              "cwe"          : "CWE-310",
+              "finding"      : "not vulnerable"
+          }
+,         {
+              "id"           : "scanTime",
+              "ip"           : "localhost/127.0.0.1",
+              "port"         : "14443",
+              "severity"     : "INFO",
+              "finding"      : "38"
+          }
+]
